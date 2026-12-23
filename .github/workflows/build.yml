@@ -11,6 +11,12 @@ jobs:
         with: {flutter-version: '3.29.3'}
       - run: |
           test -f google-services.json || { echo "::error::ضع google-services.json بجذر المشروع"; exit 1; }
+          # إصلاح خطأ الذاكرة عند القراءة
+          sed -i 's/final height = doc.pages\[p\].size.height;/& final longest = max(doc.pages[p].size.width, height);/' lib/main.dart
+          sed -i 's/await ocr(p, skip);/await ocr(p, skip, longest);/' lib/main.dart
+          sed -i 's/ocr(int p, RegExp skip) async/ocr(int p, RegExp skip, double longest) async/' lib/main.dart
+          sed -i 's/dpi: 220)/dpi: min(220.0, 2000 * 72 \/ longest))/' lib/main.dart
+          grep -q 'dpi: min(220.0' lib/main.dart || { echo "::error::ما انطبق إصلاح القراءة"; exit 1; }
           mkdir -p fonts
           F=https://raw.githubusercontent.com/google/fonts/main/ofl/ibmplexsansarabic/IBMPlexSansArabic
           curl -fsSL $F-SemiBold.ttf -o fonts/R.ttf
@@ -26,6 +32,7 @@ jobs:
           sed -i 's/minSdk = flutter.minSdkVersion/minSdk = 24/; s/ndkVersion = flutter.ndkVersion/ndkVersion = "27.0.12077973"/' android/app/build.gradle.kts
           M=android/app/src/main/AndroidManifest.xml
           sed -i 's#<application#<uses-permission android:name="android.permission.INTERNET"/><queries><intent><action android:name="android.intent.action.TTS_SERVICE"/></intent></queries><application#; s#android:label="b"#android:label="الذكاء الاصطناعي B"#' $M
+          sed -i 's#<application#<application android:largeHeap="true"#' $M
           echo '-dontwarn com.google.mlkit.vision.text.**' >> android/app/proguard-rules.pro
       - run: flutter pub add printing google_mlkit_text_recognition flutter_file_dialog path_provider video_player webview_flutter && flutter build apk --release
       - uses: actions/upload-artifact@v4
