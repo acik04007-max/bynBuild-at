@@ -17,7 +17,7 @@ jobs:
           sed -i '/id("com.android.application")/a id("com.google.gms.google-services") version "4.4.2" apply false' android/settings.gradle.kts
           sed -i 's/\(org.jetbrains.kotlin.android") version \)"[^"]*"/\1"2.1.0"/' android/settings.gradle.kts
           sed -i '/id("com.android.application")/a id("com.google.gms.google-services")' android/app/build.gradle.kts
-          sed -i 's/minSdk = flutter.minSdkVersion/minSdk = 23/; s/ndkVersion = flutter.ndkVersion/ndkVersion = "27.0.12077973"/' android/app/build.gradle.kts
+          sed -i 's/minSdk = flutter.minSdkVersion/minSdk = 24/; s/ndkVersion = flutter.ndkVersion/ndkVersion = "27.0.12077973"/' android/app/build.gradle.kts
           M=android/app/src/main/AndroidManifest.xml
           sed -i 's#<application#<uses-permission android:name="android.permission.INTERNET"/><queries><intent><action android:name="android.intent.action.TTS_SERVICE"/></intent></queries><application#; s#android:label="b"#android:label="الذكاء الاصطناعي B"#' $M
       - run: flutter pub get && flutter build apk --release
