@@ -202,5 +202,6 @@ jobs:
           flutter pub add web printing video_player
           flutter build web --release --base-href "/${{ github.event.repository.name }}/"
       - uses: actions/upload-pages-artifact@v3
-        with: {path: build/web}
+        with: {path: build/web, name: "pages-${{ github.run_attempt }}"}
       - uses: actions/deploy-pages@v4
+        with: {artifact_name: "pages-${{ github.run_attempt }}"}
