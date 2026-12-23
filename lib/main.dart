@@ -347,8 +347,8 @@ Future<void> open(BuildContext c, String u) => run(c, () async {
     });
 
 // ضع رابط مشروع Supabase والمفتاح العام فقط (anon / publishable)
-const supaUrl = '';
-const supaKey = '';
+const supaUrl = 'https://iiwcmyjkcmrylzlpfkgj.supabase.co';
+const supaKey = 'sb_publishable_Vs0GSIhS-1Cy2QQAyIbkXw_T78EbObl';
 String? supaToken;
 
 Future<bool> supaLogin(BuildContext c) async {
