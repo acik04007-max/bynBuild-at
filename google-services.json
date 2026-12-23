@@ -1,0 +1,29 @@
+{
+  "project_info": {
+    "project_number": "566211680840",
+    "project_id": "aliqahtan22",
+    "storage_bucket": "aliqahtan22.firebasestorage.app"
+  },
+  "client": [
+    {
+      "client_info": {
+        "mobilesdk_app_id": "1:566211680840:android:74dd19b05f3d5c5580967d",
+        "android_client_info": {
+          "package_name": "com.aitech.b"
+        }
+      },
+      "oauth_client": [],
+      "api_key": [
+        {
+          "current_key": "AIzaSyCz1cqJdPeKAsOHjvw53TXrsgl7QoCs7yc"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": []
+        }
+      }
+    }
+  ],
+  "configuration_version": "1"
+}
