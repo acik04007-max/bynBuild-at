@@ -17,6 +17,42 @@ jobs:
           sed -i 's/ocr(int p, RegExp skip) async/ocr(int p, RegExp skip, double longest) async/' lib/main.dart
           sed -i 's/dpi: 220)/dpi: min(220.0, 2000 * 72 \/ longest))/' lib/main.dart
           grep -q 'dpi: min(220.0' lib/main.dart || { echo "::error::ما انطبق إصلاح القراءة"; exit 1; }
+          # وقت الفيديو وأزرار التقديم والتأخير
+          python3 - <<'PY'
+          import re
+          p='lib/main.dart'
+          s=open(p,encoding='utf-8').read()
+          new='''Directionality(
+                            textDirection: TextDirection.ltr,
+                            child: ValueListenableBuilder(
+                              valueListenable: v,
+                              builder: (_, x, __) {
+                                String time(Duration d) => [if (d.inHours > 0) d.inHours, d.inMinutes % 60, d.inSeconds % 60]
+                                    .map((n) => '$n'.padLeft(2, '0'))
+                                    .join(':');
+                                void seek(int sec) {
+                                  var t = x.position + Duration(seconds: sec);
+                                  if (t < Duration.zero) t = Duration.zero;
+                                  if (t > x.duration) t = x.duration;
+                                  v.seekTo(t);
+                                }
+                                return Column(mainAxisSize: MainAxisSize.min, children: [
+                                  VideoProgressIndicator(v, allowScrubbing: true),
+                                  Text('${time(x.position)} / ${time(x.duration)}'),
+                                  Row(mainAxisAlignment: MainAxisAlignment.center, children: [
+                                    IconButton(iconSize: 40, icon: const Icon(Icons.replay_10), onPressed: () => seek(-10)),
+                                    IconButton(iconSize: 40, icon: Icon(x.isPlaying ? Icons.pause : Icons.play_arrow), onPressed: () => x.isPlaying ? v.pause() : v.play()),
+                                    IconButton(iconSize: 40, icon: const Icon(Icons.forward_10), onPressed: () => seek(10)),
+                                  ]),
+                                ]);
+                              },
+                            ),
+                          ),'''
+          pat=r'VideoProgressIndicator\(v, allowScrubbing: true\),\s*ValueListenableBuilder\(.*?v\.pause\(\) : v\.play\(\),\s*\),\s*\),'
+          s,n=re.subn(pat,lambda m:new,s,flags=re.S)
+          assert n==1,'video patch failed'
+          open(p,'w',encoding='utf-8').write(s)
+          PY
           mkdir -p fonts
           F=https://raw.githubusercontent.com/google/fonts/main/ofl/ibmplexsansarabic/IBMPlexSansArabic
           curl -fsSL $F-SemiBold.ttf -o fonts/R.ttf
