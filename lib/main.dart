@@ -878,41 +878,44 @@ class _Viewer extends State<Viewer> {
     super.dispose();
   }
 
-  Future<String> pageText() async {
+  // أسطر الصفحة الحالية بدون حقوق الطبع والتذييل
+  Future<List<String>> pageLines() async {
     final doc = PdfDocument(inputBytes: await data);
     final p = max(0, pdf.pageNumber - 1);
-    final s = PdfTextExtractor(doc).extractText(startPageIndex: p, endPageIndex: p).trim();
+    final height = doc.pages[p].size.height;
+    final skip = RegExp(r'©|copyright|all rights reserved|حقوق (الطبع|النشر)|جميع الحقوق|study year|^\s*(page\s*\|?\s*)?\d+\s*$', caseSensitive: false);
+    final list = [
+      for (final l in PdfTextExtractor(doc).extractTextLines(startPageIndex: p, endPageIndex: p))
+        if (l.text.trim().isNotEmpty && l.bounds.top < height * 0.91 && !skip.hasMatch(l.text)) l.text.trim()
+    ];
     doc.dispose();
-    if (s.isEmpty) throw 'ماكو نص بهاي الصفحة (يمكن صورة)';
-    return s;
+    if (list.isEmpty) throw 'ماكو نص بهاي الصفحة (يمكن صورة)';
+    return list;
   }
 
-  bool arabic(String s) => RegExp(r'[\u0600-\u06FF\uFB50-\uFEFF]').hasMatch(s);
-
-  Future<void> speak() => run(context, () async {
-        final s = await pageText();
+  Future<void> reader({bool translate = false, bool play = false}) => run(context, () async {
+        final lines = await pageLines();
         await tts.stop();
-        final lang = arabic(s) ? 'ar' : 'en';
-        await tts.setLanguage(lang == 'ar' ? 'ar' : 'en-US');
-        final v = prefs.getStringList('voice_$lang');
-        if (v != null) await tts.setVoice({'name': v[0], 'locale': v[1]});
-        await tts.setSpeechRate(rate);
-        await tts.speak(s.length > 3900 ? s.substring(0, 3900) : s);
+        if (!mounted) return;
+        await Navigator.push(context, MaterialPageRoute(builder: (_) => Reader(lines, translate, play)));
       });
 
+  Future<void> speak() => reader(play: true);
+
   Future<void> translate() => run(context, () async {
-        final s = await pageText();
-        final ar = arabic(s);
-        final from = ar ? TranslateLanguage.arabic : TranslateLanguage.english;
-        final to = ar ? TranslateLanguage.english : TranslateLanguage.arabic;
-        if (mounted) toast(context, 'جاري الترجمة...');
-        final m = OnDeviceTranslatorModelManager();
-        for (final l in [from, to]) {
-          if (!await m.isModelDownloaded(l.bcpCode)) await m.downloadModel(l.bcpCode, isWifiRequired: false);
-        }
-        final tr = OnDeviceTranslator(sourceLanguage: from, targetLanguage: to);
-        final out = await tr.translateText(s);
-        await tr.close();
+        final under = await showDialog<bool>(
+          context: context,
+          builder: (d) => SimpleDialog(title: const Text('نوع الترجمة'), children: [
+            SimpleDialogOption(onPressed: () => Navigator.pop(d, false), child: const Text('📄 قائمة كاملة')),
+            SimpleDialogOption(onPressed: () => Navigator.pop(d, true), child: const Text('↕️ تحت كل سطر')),
+          ]),
+        );
+        if (under == null || !mounted) return;
+        if (under) return reader(translate: true);
+        final s = (await pageLines()).join(' ');
+        if (!mounted) return;
+        toast(context, 'جاري الترجمة...');
+        final out = (await translateAll([s])).first;
         if (!mounted) return;
         showModalBottomSheet(
           context: context,
@@ -931,10 +934,13 @@ class _Viewer extends State<Viewer> {
           builder: (d) => ListView(children: [
             for (final v in all)
               ListTile(
-                title: Text('${v['locale']}  ${v['name']}'),
-                onTap: () {
-                  prefs.setStringList('voice_${'${v['locale']}'.startsWith('ar') ? 'ar' : 'en'}', ['${v['name']}', '${v['locale']}']);
+                title: Text('${accent('${v['locale']}')}  •  ${v['name']}'),
+                onTap: () async {
+                  final ar = '${v['locale']}'.startsWith('ar');
+                  prefs.setStringList('voice_${ar ? 'ar' : 'en'}', ['${v['name']}', '${v['locale']}']);
                   Navigator.pop(d);
+                  await tts.setVoice({'name': '${v['name']}', 'locale': '${v['locale']}'});
+                  await tts.speak(ar ? 'هذا هو الصوت المختار' : 'This is the selected voice');
                 },
               ),
           ]),
@@ -970,6 +976,167 @@ class _Viewer extends State<Viewer> {
               ),
             ),
           ])),
+        ),
+      );
+}
+
+bool isArabic(String s) => RegExp(r'[\u0600-\u06FF\uFB50-\uFEFF]').hasMatch(s);
+
+String accent(String l) {
+  final x = l.replaceAll('_', '-').toUpperCase();
+  if (x.endsWith('-IQ')) return 'عربي عراقي';
+  if (['-SA', '-AE', '-KW', '-QA', '-BH', '-OM'].any(x.endsWith)) return 'عربي خليجي';
+  if (x.startsWith('AR')) return 'عربي';
+  if (x.endsWith('-GB')) return 'إنجليزي بريطاني';
+  if (x.endsWith('-US')) return 'إنجليزي أمريكي';
+  return 'إنجليزي ($l)';
+}
+
+Future<List<String>> translateAll(List<String> texts) async {
+  final m = OnDeviceTranslatorModelManager();
+  for (final l in [TranslateLanguage.arabic, TranslateLanguage.english]) {
+    if (!await m.isModelDownloaded(l.bcpCode)) await m.downloadModel(l.bcpCode, isWifiRequired: false);
+  }
+  final en = OnDeviceTranslator(sourceLanguage: TranslateLanguage.english, targetLanguage: TranslateLanguage.arabic);
+  final ar = OnDeviceTranslator(sourceLanguage: TranslateLanguage.arabic, targetLanguage: TranslateLanguage.english);
+  final out = [for (final t in texts) await (isArabic(t) ? ar : en).translateText(t)];
+  await en.close();
+  await ar.close();
+  return out;
+}
+
+class Reader extends StatefulWidget {
+  const Reader(this.lines, this.translate, this.play, {super.key});
+  final List<String> lines;
+  final bool translate, play;
+  @override
+  State<Reader> createState() => _Reader();
+}
+
+class _Reader extends State<Reader> {
+  final tts = FlutterTts();
+  late final keys = [for (final _ in widget.lines) GlobalKey()];
+  List<String>? tr;
+  int line = 0, from = 0, to = 0, session = 0, offset = 0;
+  bool playing = false;
+  double rate = prefs.getDouble('rate') ?? 0.4;
+
+  @override
+  void initState() {
+    super.initState();
+    tts.setProgressHandler((_, a, b, __) {
+      if (mounted && playing) {
+        setState(() {
+          from = offset + a;
+          to = offset + b;
+        });
+      }
+    });
+    if (widget.translate) {
+      run(context, () async {
+        final r = await translateAll(widget.lines);
+        if (mounted) setState(() => tr = r);
+      });
+    }
+    if (widget.play) WidgetsBinding.instance.addPostFrameCallback((_) => play(0));
+  }
+
+  @override
+  void dispose() {
+    session++;
+    tts.stop();
+    super.dispose();
+  }
+
+  Future<void> stop() async {
+    session++;
+    await tts.stop();
+    if (mounted) setState(() => playing = false);
+  }
+
+  // يقرأ من السطر المحدد، ويبدل الصوت حسب لغة كل مقطع
+  Future<void> play(int start) => run(context, () async {
+        await stop();
+        final mine = session;
+        await tts.awaitSpeakCompletion(true);
+        if (!mounted || mine != session) return;
+        setState(() => playing = true);
+        for (var i = start; i < widget.lines.length; i++) {
+          final text = widget.lines[i];
+          final runs = RegExp(r'[\u0600-\u06FF\uFB50-\uFEFF][^A-Za-z]*|[^\u0600-\u06FF\uFB50-\uFEFF]+').allMatches(text);
+          for (final part in runs) {
+            if (!mounted || mine != session) return;
+            final piece = part[0]!;
+            if (piece.trim().isEmpty) continue;
+            final ar = isArabic(piece);
+            await tts.setLanguage(ar ? 'ar' : 'en-US');
+            final v = prefs.getStringList('voice_${ar ? 'ar' : 'en'}');
+            if (v != null) await tts.setVoice({'name': v[0], 'locale': v[1]});
+            await tts.setSpeechRate(rate);
+            setState(() {
+              line = i;
+              offset = part.start;
+              from = to = 0;
+            });
+            final c = keys[i].currentContext;
+            if (c != null && c.mounted) Scrollable.ensureVisible(c, alignment: 0.3, duration: const Duration(milliseconds: 300));
+            await tts.speak(piece);
+          }
+        }
+        if (mounted && mine == session) setState(() => playing = false);
+      });
+
+  Widget english(int i) {
+    final t = widget.lines[i];
+    const style = TextStyle(fontSize: 18);
+    if (!playing || i != line || to <= from || to > t.length) {
+      return Text(t, style: style, textDirection: isArabic(t) ? TextDirection.rtl : TextDirection.ltr);
+    }
+    return Text.rich(
+      TextSpan(children: [
+        TextSpan(text: t.substring(0, from)),
+        TextSpan(text: t.substring(from, to), style: const TextStyle(backgroundColor: Colors.amber, color: Colors.black)),
+        TextSpan(text: t.substring(to)),
+      ]),
+      style: style,
+      textDirection: isArabic(t) ? TextDirection.rtl : TextDirection.ltr,
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) => Scaffold(
+        appBar: AppBar(title: const Text('القراءة والترجمة'), actions: [
+          IconButton(icon: Icon(playing ? Icons.stop : Icons.play_arrow), onPressed: () => playing ? stop() : play(line)),
+        ]),
+        body: SingleChildScrollView(
+          padding: const EdgeInsets.all(16),
+          child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+            if (widget.translate && tr == null) const LinearProgressIndicator(),
+            for (var i = 0; i < widget.lines.length; i++)
+              InkWell(
+                key: keys[i],
+                onTap: () => play(i),
+                child: Padding(
+                  padding: const EdgeInsets.symmetric(vertical: 6),
+                  child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+                    english(i),
+                    if (tr != null)
+                      Text(tr![i], textDirection: isArabic(tr![i]) ? TextDirection.rtl : TextDirection.ltr, style: TextStyle(color: Theme.of(context).colorScheme.primary)),
+                  ]),
+                ),
+              ),
+          ]),
+        ),
+        bottomNavigationBar: SafeArea(
+          child: SizedBox(
+            height: 56,
+            child: Row(children: [
+              const Padding(padding: EdgeInsets.all(8), child: Text('سرعة القراءة')),
+              Expanded(
+                child: Slider(value: rate, min: 0.2, max: 0.8, onChanged: (v) => setState(() => rate = v), onChangeEnd: (v) => prefs.setDouble('rate', v)),
+              ),
+            ]),
+          ),
         ),
       );
 }
