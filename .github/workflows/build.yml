@@ -12,9 +12,11 @@ jobs:
       - run: |
           test -f google-services.json || { echo "::error::ضع google-services.json بجذر المشروع"; exit 1; }
           mkdir -p fonts
-          curl -fsSL "https://raw.githubusercontent.com/google/fonts/main/ofl/readexpro/ReadexPro%5BHEXP%2Cwght%5D.ttf" -o fonts/app.ttf
-          sed -i 's/^flutter: {uses-material-design: true}$/flutter:\n  uses-material-design: true\n  fonts:\n    - family: App\n      fonts:\n        - asset: fonts\/app.ttf/' pubspec.yaml
-          sed -i "s/theme: ThemeData(/theme: ThemeData(fontFamily: 'App',/" lib/main.dart
+          F=https://raw.githubusercontent.com/google/fonts/main/ofl/ibmplexsansarabic/IBMPlexSansArabic
+          curl -fsSL $F-Regular.ttf -o fonts/R.ttf
+          curl -fsSL $F-Bold.ttf -o fonts/B.ttf
+          sed -i 's/^flutter: {uses-material-design: true}$/flutter:\n  uses-material-design: true\n  fonts:\n    - family: Plex\n      fonts:\n        - asset: fonts\/R.ttf\n        - asset: fonts\/B.ttf\n          weight: 700/' pubspec.yaml
+          sed -i "s/theme: ThemeData(/theme: ThemeData(fontFamily: 'Plex',/" lib/main.dart
           flutter create --platforms=android --org com.aitech --project-name b .
           rm -rf test
           cp google-services.json android/app/
