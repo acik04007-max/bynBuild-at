@@ -884,10 +884,28 @@ class _Viewer extends State<Viewer> {
     final p = max(0, pdf.pageNumber - 1);
     final height = doc.pages[p].size.height;
     final skip = RegExp(r'©|copyright|all rights reserved|حقوق (الطبع|النشر)|جميع الحقوق|study year|^\s*(page\s*\|?\s*)?\d+\s*$', caseSensitive: false);
-    final list = [
+    final raw = [
       for (final l in PdfTextExtractor(doc).extractTextLines(startPageIndex: p, endPageIndex: p))
-        if (l.text.trim().isNotEmpty && l.bounds.top < height * 0.91 && !skip.hasMatch(l.text)) l.text.trim()
+        if (l.text.trim().isNotEmpty && l.bounds.top < height * 0.91 && !skip.hasMatch(l.text)) l
     ];
+    // نجمع الأسطر المقطوعة حتى تترجم كل جملة كاملة
+    final widest = raw.fold<double>(0, (w, l) => max(w, l.bounds.width));
+    final list = <String>[];
+    var part = '';
+    void flush() {
+      for (final x in part.trim().split(RegExp(r'(?<!\b(?:Dr|Mr|Mrs|Prof|Eng|Fig|e\.g|i\.e)\.)(?<=[.!?؟])\s+'))) {
+        if (x.isNotEmpty) list.add(x);
+      }
+      part = '';
+    }
+
+    for (final l in raw) {
+      final t = l.text.trim().replaceAll(RegExp(r'\s+'), ' ');
+      if (RegExp(r'^([•▪●*-]|\d+[.)])\s').hasMatch(t)) flush();
+      part = '$part $t';
+      if (l.bounds.width < widest * 0.75) flush();
+    }
+    flush();
     doc.dispose();
     if (list.isEmpty) throw 'ماكو نص بهاي الصفحة (يمكن صورة)';
     return list;
@@ -912,10 +930,10 @@ class _Viewer extends State<Viewer> {
         );
         if (under == null || !mounted) return;
         if (under) return reader(translate: true);
-        final s = (await pageLines()).join(' ');
+        final parts = await pageLines();
         if (!mounted) return;
         toast(context, 'جاري الترجمة...');
-        final out = (await translateAll([s])).first;
+        final out = (await translateAll(parts)).join('\n\n');
         if (!mounted) return;
         showModalBottomSheet(
           context: context,
