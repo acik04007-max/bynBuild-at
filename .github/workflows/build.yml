@@ -13,7 +13,7 @@ jobs:
           test -f google-services.json || { echo "::error::ضع google-services.json بجذر المشروع"; exit 1; }
           mkdir -p fonts
           F=https://raw.githubusercontent.com/google/fonts/main/ofl/ibmplexsansarabic/IBMPlexSansArabic
-          curl -fsSL $F-Regular.ttf -o fonts/R.ttf
+          curl -fsSL $F-SemiBold.ttf -o fonts/R.ttf
           curl -fsSL $F-Bold.ttf -o fonts/B.ttf
           sed -i 's/^flutter: {uses-material-design: true}$/flutter:\n  uses-material-design: true\n  fonts:\n    - family: Plex\n      fonts:\n        - asset: fonts\/R.ttf\n        - asset: fonts\/B.ttf\n          weight: 700/' pubspec.yaml
           sed -i "s/theme: ThemeData(/theme: ThemeData(fontFamily: 'Plex',/" lib/main.dart
