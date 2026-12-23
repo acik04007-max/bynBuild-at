@@ -70,6 +70,12 @@ jobs:
           sed -i 's#<application#<uses-permission android:name="android.permission.INTERNET"/><queries><intent><action android:name="android.intent.action.TTS_SERVICE"/></intent></queries><application#; s#android:label="b"#android:label="الذكاء الاصطناعي B"#' $M
           sed -i 's#<application#<application android:largeHeap="true"#' $M
           echo '-dontwarn com.google.mlkit.vision.text.**' >> android/app/proguard-rules.pro
+      - name: app icon
+        run: |
+          test -f icon.png || exit 0
+          printf 'flutter_launcher_icons:\n  image_path: icon.png\n  %s\n' "android: true" > flutter_launcher_icons.yaml
+          flutter pub add --dev flutter_launcher_icons:^0.14.4
+          dart run flutter_launcher_icons
       - run: flutter pub add printing google_mlkit_text_recognition flutter_file_dialog path_provider video_player webview_flutter && flutter build apk --release
       - uses: actions/upload-artifact@v4
         with: {name: apk, path: build/app/outputs/flutter-apk/app-release.apk}
