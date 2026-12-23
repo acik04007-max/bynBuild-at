@@ -1,10 +1,13 @@
 import 'dart:async';
+import 'dart:convert';
+import 'dart:io';
 import 'dart:math';
 import 'dart:typed_data';
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:firebase_auth/firebase_auth.dart';
 import 'package:firebase_core/firebase_core.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter_file_dialog/flutter_file_dialog.dart';
 import 'package:flutter_localizations/flutter_localizations.dart';
 import 'package:flutter_tts/flutter_tts.dart';
 import 'package:google_mlkit_translation/google_mlkit_translation.dart';
@@ -13,6 +16,9 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'package:syncfusion_flutter_pdf/pdf.dart';
 import 'package:syncfusion_flutter_pdfviewer/pdfviewer.dart';
 import 'package:url_launcher/url_launcher.dart';
+import 'package:path_provider/path_provider.dart';
+import 'package:video_player/video_player.dart';
+import 'package:webview_flutter/webview_flutter.dart';
 
 late SharedPreferences prefs;
 final theme = ValueNotifier(0);
@@ -316,6 +322,7 @@ class Section extends StatelessWidget {
                                 run(context, () async {
                                   final items = await db.collection('items').where('subject', isEqualTo: s.id).get();
                                   for (final x in items.docs) {
+                                    if (context.mounted) await removeFile(context, x['url']);
                                     await x.reference.delete();
                                   }
                                   await s.reference.delete();
@@ -339,6 +346,168 @@ Future<void> open(BuildContext c, String u) => run(c, () async {
       if (!await launchUrl(Uri.parse(u), mode: LaunchMode.externalApplication)) throw 'تعذر فتح الرابط';
     });
 
+// ضع رابط مشروع Supabase والمفتاح العام فقط (anon / publishable)
+const supaUrl = '';
+const supaKey = '';
+String? supaToken;
+
+Future<bool> supaLogin(BuildContext c) async {
+  if (supaUrl.isEmpty || supaKey.isEmpty) throw 'أضف رابط Supabase والمفتاح في main.dart أولاً';
+  if (supaToken != null) return true;
+  final r = await ask(c, 'دخول Supabase', ['الإيميل', 'كلمة السر'], secret: true);
+  if (r == null) return false;
+  final res = await http.post(Uri.parse('$supaUrl/auth/v1/token?grant_type=password'),
+      headers: {'apikey': supaKey, 'Content-Type': 'application/json'},
+      body: jsonEncode({'email': r[0], 'password': r[1]}));
+  if (res.statusCode != 200) throw 'فشل دخول Supabase';
+  supaToken = jsonDecode(res.body)['access_token'];
+  return true;
+}
+
+Map<String, String> supaHeaders() => {'apikey': supaKey, 'Authorization': 'Bearer $supaToken'};
+
+// يرجع رابط الملف بعد رفعه، أو null إذا ألغى المستخدم
+Future<String?> upload(BuildContext c, String kind) async {
+  if (!await supaLogin(c)) return null;
+  final path = await FlutterFileDialog.pickFile(params: const OpenFileDialogParams());
+  if (path == null) return null;
+  final ext = path.split('.').last.toLowerCase();
+  final types = {
+    'pdf': {'pdf': 'application/pdf'},
+    'image': {'jpg': 'image/jpeg', 'jpeg': 'image/jpeg', 'png': 'image/png', 'webp': 'image/webp'},
+    'video': {'mp4': 'video/mp4', 'mov': 'video/quicktime', 'webm': 'video/webm'},
+  }[kind]!;
+  if (!types.containsKey(ext)) throw 'نوع الملف غير مناسب';
+  final file = File(path);
+  if (await file.length() > 50 * 1024 * 1024) throw 'الملف أكبر من 50 MB';
+  if (c.mounted) toast(c, 'جاري الرفع...');
+  final name = '$now.$ext';
+  final res = await http.post(Uri.parse('$supaUrl/storage/v1/object/files/$name'),
+      headers: {...supaHeaders(), 'Content-Type': types[ext]!}, body: await file.readAsBytes());
+  if (res.statusCode != 200) {
+    supaToken = null;
+    throw 'فشل الرفع (${res.statusCode})';
+  }
+  return '$supaUrl/storage/v1/object/public/files/$name';
+}
+
+Future<void> removeFile(BuildContext c, String u) async {
+  final prefix = '$supaUrl/storage/v1/object/public/files/';
+  if (supaUrl.isEmpty || !u.startsWith(prefix) || !await supaLogin(c)) return;
+  final res = await http.delete(Uri.parse('$supaUrl/storage/v1/object/files/${u.substring(prefix.length)}'), headers: supaHeaders());
+  if (res.statusCode != 200) throw 'تعذر حذف الملف من السيرفر';
+}
+
+// الملف المحفوظ داخل التطبيق إن وجد
+File? local(String u) {
+  final p = prefs.getString('dl_$u');
+  return p != null && File(p).existsSync() ? File(p) : null;
+}
+
+Future<void> save(BuildContext c, String u, String name, String ext) => run(c, () async {
+      final inside = await showDialog<bool>(
+        context: c,
+        builder: (d) => SimpleDialog(title: const Text('وين تريد التنزيل؟'), children: [
+          SimpleDialogOption(onPressed: () => Navigator.pop(d, true), child: const Text('📲 داخل التطبيق')),
+          SimpleDialogOption(onPressed: () => Navigator.pop(d, false), child: const Text('📁 على الهاتف')),
+        ]),
+      );
+      if (inside == null || !c.mounted) return;
+      toast(c, 'جاري التنزيل...');
+      var bytes = await local(u)?.readAsBytes();
+      if (bytes == null) {
+        final r = await http.get(Uri.parse(u));
+        if (r.statusCode != 200 || (r.headers['content-type'] ?? '').contains('text/html')) {
+          throw 'الرابط لا يعطي ملفًا مباشرًا';
+        }
+        bytes = r.bodyBytes;
+      }
+      if (inside) {
+        final dir = await getApplicationDocumentsDirectory();
+        final f = File('${dir.path}/$now.$ext');
+        await f.writeAsBytes(bytes);
+        await prefs.setString('dl_$u', f.path);
+      } else {
+        final safe = name.replaceAll(RegExp(r'[\\/:*?"<>|]'), '_');
+        final path = await FlutterFileDialog.saveFile(params: SaveFileDialogParams(data: bytes, fileName: '$safe.$ext'));
+        if (path == null) return;
+      }
+      if (c.mounted) toast(c, 'تم الحفظ ✅');
+    });
+
+String? youtubeId(String u) =>
+    RegExp(r'(?:youtu\.be/|youtube\.com/(?:watch\?(?:.*&)?v=|shorts/|live/|embed/))([\w-]{11})').firstMatch(u)?[1];
+
+class YouTube extends StatefulWidget {
+  const YouTube(this.title, this.id, {super.key});
+  final String title, id;
+  @override
+  State<YouTube> createState() => _YouTube();
+}
+
+class _YouTube extends State<YouTube> {
+  late final web = WebViewController()
+    ..setJavaScriptMode(JavaScriptMode.unrestricted)
+    ..setBackgroundColor(Colors.black)
+    ..loadHtmlString(
+      '<meta name="viewport" content="width=device-width,initial-scale=1">'
+      '<body style="margin:0;background:#000"><iframe width="100%" height="100%" style="border:0" '
+      'src="https://www.youtube.com/embed/${widget.id}?playsinline=1" referrerpolicy="strict-origin-when-cross-origin" '
+      'allow="autoplay; encrypted-media"></iframe></body>',
+      baseUrl: 'https://com.aitech.b',
+    );
+  @override
+  Widget build(BuildContext context) => Scaffold(
+        appBar: AppBar(title: Text(widget.title)),
+        body: Center(child: AspectRatio(aspectRatio: 16 / 9, child: WebViewWidget(controller: web))),
+      );
+}
+
+class Video extends StatefulWidget {
+  const Video(this.title, this.url, {super.key});
+  final String title, url;
+  @override
+  State<Video> createState() => _Video();
+}
+
+class _Video extends State<Video> {
+  late final v = local(widget.url) != null
+      ? VideoPlayerController.file(local(widget.url)!)
+      : VideoPlayerController.networkUrl(Uri.parse(widget.url));
+  late final ready = v.initialize().then((_) => v.play());
+  @override
+  void dispose() {
+    v.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) => Scaffold(
+        appBar: AppBar(title: Text(widget.title)),
+        body: FutureBuilder(
+          future: ready,
+          builder: (_, s) {
+            if (s.hasError) return const Center(child: Text('تعذر تشغيل الفيديو'));
+            if (s.connectionState != ConnectionState.done) return const Center(child: CircularProgressIndicator());
+            return Center(
+              child: Column(mainAxisSize: MainAxisSize.min, children: [
+                Flexible(child: AspectRatio(aspectRatio: v.value.aspectRatio, child: VideoPlayer(v))),
+                VideoProgressIndicator(v, allowScrubbing: true),
+                ValueListenableBuilder(
+                  valueListenable: v,
+                  builder: (_, x, __) => IconButton(
+                    iconSize: 40,
+                    icon: Icon(x.isPlaying ? Icons.pause : Icons.play_arrow),
+                    onPressed: () => x.isPlaying ? v.pause() : v.play(),
+                  ),
+                ),
+              ]),
+            );
+          },
+        ),
+      );
+}
+
 class Files extends StatelessWidget {
   const Files(this.id, this.title, this.section, {super.key});
   final String id, title, section;
@@ -355,13 +524,26 @@ class Files extends StatelessWidget {
     });
   }
 
+  Future<void> addFile(BuildContext c, String kind) => run(c, () async {
+        final r = await ask(c, 'عنوان الملف', ['العنوان']);
+        if (r == null || !c.mounted) return;
+        final url = await upload(c, kind);
+        if (url == null) return;
+        final b = db.batch()
+          ..set(db.collection('items').doc(), {'subject': id, 'name': r[0], 'url': url, 'wrong': <String>[], 'kind': kind, 't': now})
+          ..update(db.collection('subjects').doc(id), {'count': FieldValue.increment(1)});
+        await b.commit();
+        if (c.mounted) toast(c, 'تم الرفع ✅');
+      });
+
   Widget? del(BuildContext context, QueryDocumentSnapshot<Map<String, dynamic>> f) => !owner
       ? null
       : IconButton(
           icon: const Icon(Icons.delete),
           onPressed: () async {
             if (!await sure(context) || !context.mounted) return;
-            run(context, () {
+            run(context, () async {
+              await removeFile(context, f['url']);
               final b = db.batch()
                 ..delete(f.reference)
                 ..update(db.collection('subjects').doc(id), {'count': FieldValue.increment(-1)});
@@ -379,12 +561,14 @@ class Files extends StatelessWidget {
     if (kind == 'quiz') {
       return Card(child: Column(children: [Quiz(name, url, List<String>.from(f['wrong'])), if (d != null) d]));
     }
-    final download = IconButton(icon: const Icon(Icons.download), onPressed: () => open(context, direct(url)));
+    final download = IconButton(icon: const Icon(Icons.download), onPressed: () => save(context, direct(url), name, kind == 'pdf' ? 'pdf' : kind == 'video' ? 'mp4' : 'jpg'));
     if (kind == 'image') {
       return Card(
         child: Column(children: [
           Text(name),
-          Image.network(direct(url), errorBuilder: (_, __, ___) => const Text('تعذر تحميل الصورة')),
+          local(direct(url)) != null
+              ? Image.file(local(direct(url))!)
+              : Image.network(direct(url), errorBuilder: (_, __, ___) => const Text('تعذر تحميل الصورة')),
           Row(mainAxisAlignment: MainAxisAlignment.center, children: [download, if (d != null) d]),
         ]),
       );
@@ -395,9 +579,18 @@ class Files extends StatelessWidget {
         trailing: Row(mainAxisSize: MainAxisSize.min, children: [
           IconButton(
             icon: Text(kind == 'pdf' ? '👁' : '▶', style: const TextStyle(fontSize: 20)),
-            onPressed: () => kind == 'pdf' ? Navigator.push(context, MaterialPageRoute(builder: (_) => Viewer(name, direct(url)))) : open(context, url),
+            onPressed: () {
+              final yt = youtubeId(url);
+              if (kind == 'link' && yt == null) {
+                open(context, url);
+                return;
+              }
+              Navigator.push(context, MaterialPageRoute(builder: (_) => kind == 'pdf'
+                  ? Viewer(name, direct(url))
+                  : kind == 'video' ? Video(name, url) : YouTube(name, yt!)));
+            },
           ),
-          download,
+          if (kind != 'link') download,
           if (d != null) d,
         ]),
       ),
@@ -410,13 +603,16 @@ class Files extends StatelessWidget {
         body: Column(children: [
           if (owner)
             Wrap(spacing: 8, children: [
-              if (section == 'أسئلة') FilledButton(onPressed: () => add(context, 'qa', 'سؤال وجواب', ['السؤال', 'الجواب']), child: const Text('+ سؤال وجواب')),
-              if (section == 'الاختبارات')
+              if (section == 'أسئلة' || section == 'يوم الفاينل') FilledButton(onPressed: () => add(context, 'qa', 'سؤال وجواب', ['السؤال', 'الجواب']), child: const Text('+ سؤال وجواب')),
+              if (section == 'الاختبارات' || section == 'يوم الفاينل')
                 FilledButton(onPressed: () => add(context, 'quiz', 'سؤال اختبار', ['السؤال', 'الجواب الصح', 'غلط 1', 'غلط 2']), child: const Text('+ سؤال اختبار')),
-              if (section == 'تسخيت') FilledButton(onPressed: () => add(context, 'image', 'صورة من Drive'), child: const Text('+ صورة')),
-              if (section != 'الاختبارات') FilledButton(onPressed: () => add(context, 'pdf', 'رابط PDF'), child: const Text('+ PDF')),
+              if (section == 'تسخيت') FilledButton(onPressed: () => addFile(context, 'image'), child: const Text('+ صورة من الجهاز')),
+              if (section != 'الاختبارات') FilledButton(onPressed: () => add(context, 'pdf', 'رابط PDF'), child: const Text('+ رابط PDF')),
+              if (section != 'الاختبارات') FilledButton(onPressed: () => addFile(context, 'pdf'), child: const Text('+ PDF من الجهاز')),
               if (section == 'المحاضرات' || section == 'يوم الفاينل')
-                FilledButton(onPressed: () => add(context, 'link', 'فيديو أو رابط يوتيوب'), child: const Text('+ فيديو / يوتيوب')),
+                FilledButton(onPressed: () => add(context, 'link', 'فيديو أو رابط يوتيوب'), child: const Text('+ رابط يوتيوب')),
+              if (section == 'المحاضرات' || section == 'يوم الفاينل')
+                FilledButton(onPressed: () => addFile(context, 'video'), child: const Text('+ فيديو من الجهاز')),
             ]),
           Expanded(
             child: live(db.collection('items').where('subject', isEqualTo: id).snapshots(), (l) => ListView(children: [for (final f in l) item(context, f)])),
@@ -467,6 +663,8 @@ class _Viewer extends State<Viewer> {
   double rate = prefs.getDouble('rate') ?? 0.4;
 
   Future<Uint8List> load() async {
+    final saved = local(widget.url);
+    if (saved != null) return saved.readAsBytes();
     final r = await http.get(Uri.parse(widget.url));
     if (r.statusCode != 200 || r.bodyBytes.length < 4 || String.fromCharCodes(r.bodyBytes.take(4)) != '%PDF') {
       throw 'مو ملف PDF';
