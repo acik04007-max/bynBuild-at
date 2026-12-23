@@ -1,0 +1,523 @@
+import 'dart:async';
+import 'dart:math';
+import 'dart:typed_data';
+import 'package:cloud_firestore/cloud_firestore.dart';
+import 'package:firebase_auth/firebase_auth.dart';
+import 'package:firebase_core/firebase_core.dart';
+import 'package:flutter/material.dart';
+import 'package:flutter_localizations/flutter_localizations.dart';
+import 'package:flutter_tts/flutter_tts.dart';
+import 'package:google_mlkit_translation/google_mlkit_translation.dart';
+import 'package:http/http.dart' as http;
+import 'package:shared_preferences/shared_preferences.dart';
+import 'package:syncfusion_flutter_pdf/pdf.dart';
+import 'package:syncfusion_flutter_pdfviewer/pdfviewer.dart';
+import 'package:url_launcher/url_launcher.dart';
+
+late SharedPreferences prefs;
+final beige = ValueNotifier(false);
+FirebaseFirestore get db => FirebaseFirestore.instance;
+bool get owner => FirebaseAuth.instance.currentUser != null;
+const sections = ['المواد', 'المحاضرات', 'أسئلة', 'الاختبارات', 'تسخيت', 'يوم الفاينل'];
+
+Future<void> main() async {
+  WidgetsFlutterBinding.ensureInitialized();
+  await Firebase.initializeApp();
+  prefs = await SharedPreferences.getInstance();
+  beige.value = prefs.getBool('beige') ?? false;
+  runApp(ValueListenableBuilder(
+    valueListenable: beige,
+    builder: (_, b, __) => MaterialApp(
+      debugShowCheckedModeBanner: false,
+      locale: const Locale('ar'),
+      supportedLocales: const [Locale('ar')],
+      localizationsDelegates: GlobalMaterialLocalizations.delegates,
+      theme: ThemeData(
+        colorSchemeSeed: const Color(0xFF3F5F8F),
+        scaffoldBackgroundColor: b ? const Color(0xFFF3E9D7) : Colors.white,
+      ),
+      home: const Shell(),
+    ),
+  ));
+}
+
+void toast(BuildContext c, String m) {
+  if (c.mounted) ScaffoldMessenger.of(c).showSnackBar(SnackBar(content: Text(m)));
+}
+
+Future<void> run(BuildContext c, Future Function() f) async {
+  try {
+    await f();
+  } catch (e) {
+    if (c.mounted) toast(c, 'صار خطأ: $e');
+  }
+}
+
+Future<List<String>?> ask(BuildContext c, String title, List<String> labels, {bool secret = false}) {
+  final t = [for (final _ in labels) TextEditingController()];
+  return showDialog<List<String>>(
+    context: c,
+    builder: (d) => AlertDialog(
+      title: Text(title),
+      content: SingleChildScrollView(
+        child: Column(mainAxisSize: MainAxisSize.min, children: [
+          for (var i = 0; i < labels.length; i++)
+            TextField(controller: t[i], obscureText: secret && i == 1, decoration: InputDecoration(labelText: labels[i])),
+        ]),
+      ),
+      actions: [
+        TextButton(onPressed: () => Navigator.pop(d), child: const Text('إلغاء')),
+        FilledButton(
+          onPressed: () {
+            if (t.every((e) => e.text.trim().isNotEmpty)) {
+              Navigator.pop(d, [for (final e in t) e.text.trim()]);
+            }
+          },
+          child: const Text('موافق'),
+        ),
+      ],
+    ),
+  );
+}
+
+Widget live(Stream<QuerySnapshot<Map<String, dynamic>>> stream, Widget Function(List<QueryDocumentSnapshot<Map<String, dynamic>>>) build) =>
+    StreamBuilder(
+      stream: stream,
+      builder: (_, s) {
+        if (s.hasError) return const Center(child: Text('تعذر التحميل، تأكد من الإنترنت'));
+        if (!s.hasData) return const Center(child: CircularProgressIndicator());
+        final d = s.data!.docs.toList()
+          ..sort((a, b) => ((a['t'] ?? 0) as int).compareTo((b['t'] ?? 0) as int));
+        return build(d);
+      },
+    );
+
+int get now => DateTime.now().millisecondsSinceEpoch;
+
+class Shell extends StatefulWidget {
+  const Shell({super.key});
+  @override
+  State<Shell> createState() => _Shell();
+}
+
+class _Shell extends State<Shell> {
+  int i = 0;
+
+  Future<void> account() async {
+    await run(context, () async {
+      if (owner) {
+        await FirebaseAuth.instance.signOut();
+      } else {
+        final r = await ask(context, 'دخول المالك', ['الإيميل', 'كلمة السر'], secret: true);
+        if (r == null) return;
+        await FirebaseAuth.instance.signInWithEmailAndPassword(email: r[0], password: r[1]);
+      }
+    });
+    if (mounted) setState(() {});
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    const icons = [Icons.home, Icons.book, Icons.school, Icons.help, Icons.quiz, Icons.local_fire_department, Icons.flag];
+    final names = ['الرئيسية', ...sections];
+    return Scaffold(
+      appBar: AppBar(
+        backgroundColor: Colors.transparent,
+        title: Text(names[i]),
+        actions: [
+          IconButton(
+            icon: const Icon(Icons.palette),
+            onPressed: () {
+              beige.value = !beige.value;
+              prefs.setBool('beige', beige.value);
+            },
+          ),
+          IconButton(icon: Icon(owner ? Icons.logout : Icons.person), onPressed: account),
+        ],
+      ),
+      body: Stack(children: [
+        IndexedStack(index: i, children: [
+          const Home(),
+          for (final s in sections) Section(s, key: ValueKey('$s$owner')),
+        ]),
+        const Positioned.fill(child: IgnorePointer(child: Snow())),
+      ]),
+      bottomNavigationBar: BottomNavigationBar(
+        type: BottomNavigationBarType.fixed,
+        currentIndex: i,
+        selectedFontSize: 10,
+        unselectedFontSize: 9,
+        onTap: (v) => setState(() => i = v),
+        items: [for (var n = 0; n < names.length; n++) BottomNavigationBarItem(icon: Icon(icons[n]), label: names[n])],
+      ),
+    );
+  }
+}
+
+class Snow extends StatefulWidget {
+  const Snow({super.key});
+  @override
+  State<Snow> createState() => _Snow();
+}
+
+class _Snow extends State<Snow> with SingleTickerProviderStateMixin {
+  late final a = AnimationController(vsync: this, duration: const Duration(seconds: 14))..repeat();
+  @override
+  void dispose() {
+    a.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) => RepaintBoundary(child: CustomPaint(painter: Flakes(a)));
+}
+
+class Flakes extends CustomPainter {
+  Flakes(this.a) : super(repaint: a);
+  final Animation<double> a;
+  @override
+  void paint(Canvas c, Size s) {
+    final r = Random(7);
+    final p = Paint()
+      ..color = const Color(0x668FB8E8)
+      ..maskFilter = const MaskFilter.blur(BlurStyle.normal, 2);
+    for (var i = 0; i < 25; i++) {
+      final x = r.nextDouble() * s.width;
+      c.drawCircle(Offset(x, (r.nextDouble() + a.value) % 1 * s.height), 2 + r.nextDouble() * 2, p);
+    }
+  }
+
+  @override
+  bool shouldRepaint(Flakes old) => false;
+}
+
+class Home extends StatefulWidget {
+  const Home({super.key});
+  @override
+  State<Home> createState() => _Home();
+}
+
+class _Home extends State<Home> {
+  int left = 0, q = 0;
+  bool on = false;
+  late final Timer t;
+  final quotes = db.collection('quotes').snapshots();
+  @override
+  void initState() {
+    super.initState();
+    t = Timer.periodic(const Duration(seconds: 1), (_) {
+      setState(() {
+        if (on && left > 0 && --left == 0) {
+          on = false;
+          toast(context, 'خلص وقت الدراسة');
+        }
+      });
+    });
+  }
+
+  @override
+  void dispose() {
+    t.cancel();
+    super.dispose();
+  }
+
+  String two(int n) => n.toString().padLeft(2, '0');
+
+  @override
+  Widget build(BuildContext context) {
+    final d = DateTime.now();
+    const small = TextStyle(fontSize: 14, fontWeight: FontWeight.bold);
+    return ListView(padding: const EdgeInsets.all(16), children: [
+      const Text('تقنيات الذكاء الاصطناعي B', textAlign: TextAlign.center, style: small),
+      const Text('Artificial Intelligence Techniques', textAlign: TextAlign.center, style: small),
+      Card(
+        child: Padding(
+          padding: const EdgeInsets.all(16),
+          child: Column(children: [
+            Text('${two(d.hour)}:${two(d.minute)}:${two(d.second)}'),
+            Text('${two(left ~/ 60)}:${two(left % 60)}', style: const TextStyle(fontSize: 48)),
+            Wrap(spacing: 8, children: [
+              for (final m in [15, 25, 50])
+                OutlinedButton(onPressed: () => setState(() => left = m * 60), child: Text('$m دقيقة')),
+              FilledButton(onPressed: left == 0 ? null : () => setState(() => on = !on), child: Text(on ? 'إيقاف' : 'ابدأ')),
+            ]),
+          ]),
+        ),
+      ),
+      SizedBox(
+        height: 220,
+        child: live(quotes, (l) {
+          final doc = l.isEmpty ? null : l[q % l.length];
+          return Card(
+            child: Column(mainAxisAlignment: MainAxisAlignment.center, children: [
+              Expanded(child: Center(child: SingleChildScrollView(child: Text(doc?['name'] ?? 'ماكو اقتباسات بعد', textAlign: TextAlign.center)))),
+              Wrap(children: [
+                TextButton(onPressed: () => setState(() => q++), child: const Text('اقتباس ثاني')),
+                if (owner)
+                  IconButton(
+                    icon: const Icon(Icons.add),
+                    onPressed: () async {
+                      final r = await ask(context, 'اقتباس جديد', ['النص']);
+                      if (r != null && context.mounted) run(context, () => db.collection('quotes').add({'name': r[0], 't': now}));
+                    },
+                  ),
+                if (owner && doc != null) IconButton(icon: const Icon(Icons.delete), onPressed: () => run(context, doc.reference.delete)),
+              ]),
+            ]),
+          );
+        }),
+      ),
+    ]);
+  }
+}
+
+Future<bool> sure(BuildContext c) async =>
+    await showDialog<bool>(
+      context: c,
+      builder: (d) => AlertDialog(title: const Text('متأكد من الحذف؟'), actions: [
+        TextButton(onPressed: () => Navigator.pop(d, false), child: const Text('لا')),
+        FilledButton(onPressed: () => Navigator.pop(d, true), child: const Text('حذف')),
+      ]),
+    ) ??
+    false;
+
+class Section extends StatelessWidget {
+  const Section(this.name, {super.key});
+  final String name;
+  @override
+  Widget build(BuildContext context) => Column(children: [
+        if (owner)
+          FilledButton.icon(
+            icon: const Icon(Icons.add),
+            label: const Text('إضافة مادة'),
+            onPressed: () async {
+              final r = await ask(context, 'مادة جديدة', ['اسم المادة']);
+              if (r != null && context.mounted) {
+                run(context, () => db.collection('subjects').add({'section': name, 'name': r[0], 'count': 0, 't': now}));
+              }
+            },
+          ),
+        Expanded(
+          child: live(db.collection('subjects').where('section', isEqualTo: name).snapshots(), (l) => ListView(children: [
+                for (final s in l)
+                  Card(
+                    margin: const EdgeInsets.symmetric(horizontal: 12, vertical: 4),
+                    child: ListTile(
+                      title: Text(s['name']),
+                      subtitle: Text('عدد الملفات: ${s['count']}'),
+                      onTap: () => Navigator.push(context, MaterialPageRoute(builder: (_) => Files(s.id, s['name'], name == 'يوم الفاينل'))),
+                      trailing: owner
+                          ? IconButton(
+                              icon: const Icon(Icons.delete),
+                              onPressed: () async {
+                                if (!await sure(context) || !context.mounted) return;
+                                run(context, () async {
+                                  final items = await db.collection('items').where('subject', isEqualTo: s.id).get();
+                                  for (final x in items.docs) {
+                                    await x.reference.delete();
+                                  }
+                                  await s.reference.delete();
+                                });
+                              },
+                            )
+                          : null,
+                    ),
+                  ),
+              ])),
+        ),
+      ]);
+}
+
+String direct(String u) {
+  final m = RegExp(r'drive\.google\.com/(?:file/d/|open\?id=|uc\?.*id=)([\w-]+)').firstMatch(u);
+  return m == null ? u : 'https://drive.google.com/uc?export=download&id=${m[1]}';
+}
+
+Future<void> open(BuildContext c, String u) => run(c, () async {
+      if (!await launchUrl(Uri.parse(u), mode: LaunchMode.externalApplication)) throw 'تعذر فتح الرابط';
+    });
+
+class Files extends StatelessWidget {
+  const Files(this.id, this.title, this.finalDay, {super.key});
+  final String id, title;
+  final bool finalDay;
+
+  Future<void> add(BuildContext c, String kind, String label) async {
+    final r = await ask(c, label, ['العنوان', 'الرابط']);
+    if (r == null || !c.mounted) return;
+    if (!r[1].startsWith('https://')) return toast(c, 'الرابط لازم يبدي بـ https://');
+    await run(c, () {
+      final b = db.batch()
+        ..set(db.collection('items').doc(), {'subject': id, 'name': r[0], 'url': r[1], 'kind': kind, 't': now})
+        ..update(db.collection('subjects').doc(id), {'count': FieldValue.increment(1)});
+      return b.commit();
+    });
+  }
+
+  @override
+  Widget build(BuildContext context) => Scaffold(
+        appBar: AppBar(title: Text(title)),
+        body: Column(children: [
+          if (owner)
+            Wrap(spacing: 8, children: [
+              FilledButton(onPressed: () => add(context, 'pdf', 'رابط PDF'), child: const Text('إضافة PDF')),
+              if (finalDay) FilledButton(onPressed: () => add(context, 'link', 'فيديو أو رابط يوتيوب'), child: const Text('فيديو / يوتيوب')),
+            ]),
+          Expanded(
+            child: live(db.collection('items').where('subject', isEqualTo: id).snapshots(), (l) => ListView(children: [
+                  for (final f in l)
+                    Card(
+                      child: ListTile(
+                        title: Text(f['name']),
+                        trailing: Row(mainAxisSize: MainAxisSize.min, children: [
+                          IconButton(
+                            icon: Text(f['kind'] == 'pdf' ? '👁' : '▶', style: const TextStyle(fontSize: 20)),
+                            onPressed: () => f['kind'] == 'pdf'
+                                ? Navigator.push(context, MaterialPageRoute(builder: (_) => Viewer(f['name'], direct(f['url']))))
+                                : open(context, f['url']),
+                          ),
+                          IconButton(icon: const Icon(Icons.download), onPressed: () => open(context, direct(f['url']))),
+                          if (owner)
+                            IconButton(
+                              icon: const Icon(Icons.delete),
+                              onPressed: () async {
+                                if (!await sure(context) || !context.mounted) return;
+                                run(context, () {
+                                  final b = db.batch()
+                                    ..delete(f.reference)
+                                    ..update(db.collection('subjects').doc(id), {'count': FieldValue.increment(-1)});
+                                  return b.commit();
+                                });
+                              },
+                            ),
+                        ]),
+                      ),
+                    ),
+                ])),
+          ),
+        ]),
+      );
+}
+
+class Viewer extends StatefulWidget {
+  const Viewer(this.title, this.url, {super.key});
+  final String title, url;
+  @override
+  State<Viewer> createState() => _Viewer();
+}
+
+class _Viewer extends State<Viewer> {
+  final pdf = PdfViewerController();
+  final tts = FlutterTts();
+  late final Future<Uint8List> data = load();
+  double rate = prefs.getDouble('rate') ?? 0.4;
+
+  Future<Uint8List> load() async {
+    final r = await http.get(Uri.parse(widget.url));
+    if (r.statusCode != 200 || r.bodyBytes.length < 4 || String.fromCharCodes(r.bodyBytes.take(4)) != '%PDF') {
+      throw 'مو ملف PDF';
+    }
+    return r.bodyBytes;
+  }
+
+  @override
+  void dispose() {
+    tts.stop();
+    super.dispose();
+  }
+
+  Future<String> pageText() async {
+    final doc = PdfDocument(inputBytes: await data);
+    final p = max(0, pdf.pageNumber - 1);
+    final s = PdfTextExtractor(doc).extractText(startPageIndex: p, endPageIndex: p).trim();
+    doc.dispose();
+    if (s.isEmpty) throw 'ماكو نص بهاي الصفحة (يمكن صورة)';
+    return s;
+  }
+
+  bool arabic(String s) => RegExp(r'[\u0600-\u06FF\uFB50-\uFEFF]').hasMatch(s);
+
+  Future<void> speak() => run(context, () async {
+        final s = await pageText();
+        await tts.stop();
+        final lang = arabic(s) ? 'ar' : 'en';
+        await tts.setLanguage(lang == 'ar' ? 'ar' : 'en-US');
+        final v = prefs.getStringList('voice_$lang');
+        if (v != null) await tts.setVoice({'name': v[0], 'locale': v[1]});
+        await tts.setSpeechRate(rate);
+        await tts.speak(s.length > 3900 ? s.substring(0, 3900) : s);
+      });
+
+  Future<void> translate() => run(context, () async {
+        final s = await pageText();
+        final ar = arabic(s);
+        final from = ar ? TranslateLanguage.arabic : TranslateLanguage.english;
+        final to = ar ? TranslateLanguage.english : TranslateLanguage.arabic;
+        if (mounted) toast(context, 'جاري الترجمة...');
+        final m = OnDeviceTranslatorModelManager();
+        for (final l in [from, to]) {
+          if (!await m.isModelDownloaded(l.bcpCode)) await m.downloadModel(l.bcpCode, isWifiRequired: false);
+        }
+        final tr = OnDeviceTranslator(sourceLanguage: from, targetLanguage: to);
+        final out = await tr.translateText(s);
+        await tr.close();
+        if (!mounted) return;
+        showModalBottomSheet(
+          context: context,
+          builder: (_) => SingleChildScrollView(padding: const EdgeInsets.all(16), child: SelectableText(out)),
+        );
+      });
+
+  Future<void> voices() => run(context, () async {
+        final all = (await tts.getVoices as List)
+            .map((e) => Map<String, dynamic>.from(e as Map))
+            .where((v) => '${v['locale']}'.startsWith('ar') || '${v['locale']}'.startsWith('en'))
+            .toList();
+        if (!mounted) return;
+        showModalBottomSheet(
+          context: context,
+          builder: (d) => ListView(children: [
+            for (final v in all)
+              ListTile(
+                title: Text('${v['locale']}  ${v['name']}'),
+                onTap: () {
+                  prefs.setStringList('voice_${'${v['locale']}'.startsWith('ar') ? 'ar' : 'en'}', ['${v['name']}', '${v['locale']}']);
+                  Navigator.pop(d);
+                },
+              ),
+          ]),
+        );
+      });
+
+  @override
+  Widget build(BuildContext context) => Scaffold(
+        appBar: AppBar(title: Text(widget.title), actions: [
+          IconButton(icon: const Icon(Icons.translate), onPressed: translate),
+          IconButton(icon: const Icon(Icons.volume_up), onPressed: speak),
+          IconButton(icon: const Icon(Icons.stop), onPressed: tts.stop),
+          IconButton(icon: const Icon(Icons.record_voice_over), onPressed: voices),
+        ]),
+        body: FutureBuilder(
+          future: data,
+          builder: (_, s) {
+            if (s.hasError) return const Center(child: Text('تعذر فتح الملف. تأكد من الإنترنت وأن الرابط متاح للجميع'));
+            if (!s.hasData) return const Center(child: CircularProgressIndicator());
+            return SfPdfViewer.memory(s.data!, controller: pdf, pageLayoutMode: PdfPageLayoutMode.single);
+          },
+        ),
+        bottomNavigationBar: SafeArea(
+          child: Row(children: [
+            const Padding(padding: EdgeInsets.all(8), child: Text('السرعة')),
+            Expanded(
+              child: Slider(
+                value: rate,
+                min: 0.2,
+                max: 0.8,
+                onChanged: (v) => setState(() => rate = v),
+                onChangeEnd: (v) => prefs.setDouble('rate', v),
+              ),
+            ),
+          ]),
+        ),
+      );
+}
