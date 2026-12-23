@@ -192,6 +192,12 @@ jobs:
           rm -rf test
           sed -i 's#</head>#<script src="https://cdn.jsdelivr.net/npm/tesseract.js@5.1.1/dist/tesseract.min.js"></script><script>window.ocrText=async(i)=>(await Tesseract.recognize(i,"eng")).data.text;</script><script src="https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.min.js"></script><script>pdfjsLib.GlobalWorkerOptions.workerSrc="https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.worker.min.js";</script></head>#' web/index.html
           sed -i 's#<title>.*</title>#<title>الذكاء الاصطناعي B</title>#; s#\(apple-mobile-web-app-title" content="\)[^"]*#\1الذكاء B#' web/index.html
+      - name: app icon
+        run: |
+          test -f icon.png || exit 0
+          printf 'flutter_launcher_icons:\n  image_path: icon.png\n  %s\n' "web: {generate: true}" > flutter_launcher_icons.yaml
+          flutter pub add --dev flutter_launcher_icons:^0.14.4
+          dart run flutter_launcher_icons
       - run: |
           flutter pub add web printing video_player
           flutter build web --release --base-href "/${{ github.event.repository.name }}/"
