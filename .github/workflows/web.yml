@@ -1,0 +1,200 @@
+name: web
+on: [push, workflow_dispatch]
+permissions: {contents: read, pages: write, id-token: write}
+env:
+  # مفاتيح تطبيق الويب من Firebase
+  FB_API_KEY: 'AIzaSyCgPq0lVG1_GzZlxRrjpRN1o7Q9n4WIcV0'
+  FB_APP_ID: '1:566211680840:web:5d542b1d8f525a9180967d'
+jobs:
+  web:
+    runs-on: ubuntu-latest
+    environment: {name: github-pages}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: subosito/flutter-action@v2
+        with: {flutter-version: '3.29.3'}
+      - name: patch for web
+        run: |
+          cat > /tmp/web.py <<'EOF'
+          import json, os, re, yaml
+
+          # نطبق تعديل الفيديو الموجود في build.yml
+          for st in yaml.safe_load(open('.github/workflows/build.yml', encoding='utf-8'))['jobs']['apk']['steps']:
+              r = st.get('run', '')
+              if "<<'PY'" in r:
+                  exec(r.split("<<'PY'\n")[1].split("\nPY\n")[0])
+
+          s = open('lib/main.dart', encoding='utf-8').read()
+
+          def rep(pat, new):
+              global s
+              s, n = re.subn(pat, lambda m: new, s, count=1, flags=re.S)
+              assert n == 1, 'patch failed: ' + pat
+
+          def cut(a, b, new):
+              global s
+              i = s.index(a)
+              j = s.index(b, i)
+              s = s[:i] + new + s[j:]
+
+          for p in ['dart:io', 'flutter_file_dialog', 'google_mlkit_translation', 'google_mlkit_text_recognition', 'path_provider', 'webview_flutter']:
+              s = re.sub(r"import '[^']*" + p + r"[^']*';\n", '', s)
+          s = "import 'dart:js_interop';\nimport 'package:web/web.dart' as web;\n" + s
+
+          g = json.load(open('google-services.json'))['project_info']
+          opts = "FirebaseOptions(apiKey: '%s', appId: '%s', messagingSenderId: '%s', projectId: '%s', authDomain: '%s.firebaseapp.com')" % (
+              os.environ['FB_API_KEY'], os.environ['FB_APP_ID'], g['project_number'], g['project_id'], g['project_id'])
+          rep(r'await Firebase\.initializeApp\(\);', 'await Firebase.initializeApp(options: const %s);' % opts)
+
+          cut('class Downloads extends', 'Future<bool> sure(', r'''class Downloads extends StatelessWidget {
+            const Downloads({super.key});
+            @override
+            Widget build(BuildContext context) => const Center(child: Text('التنزيلات تنحفظ في تطبيق الملفات على جهازك', textAlign: TextAlign.center));
+          }
+
+          ''')
+
+          cut('Future<String?> upload(', 'Future<void> removeFile(', r'''Future<web.File?> pick(BuildContext c, String accept) => showDialog<web.File>(
+                context: c,
+                builder: (d) => AlertDialog(title: const Text('رفع ملف'), actions: [
+                  FilledButton(
+                    onPressed: () {
+                      final i = web.HTMLInputElement()
+                        ..type = 'file'
+                        ..accept = accept
+                        ..style.display = 'none';
+                      web.document.body!.append(i);
+                      i.onchange = ((web.Event e) {
+                        final f = i.files?.item(0);
+                        i.remove();
+                        if (d.mounted) Navigator.pop(d, f);
+                      }).toJS;
+                      i.click();
+                    },
+                    child: const Text('اختر الملف'),
+                  ),
+                ]),
+              );
+
+          Future<String?> upload(BuildContext c, String kind) async {
+            if (!await supaLogin(c) || !c.mounted) return null;
+            final types = {
+              'pdf': {'pdf': 'application/pdf'},
+              'image': {'jpg': 'image/jpeg', 'jpeg': 'image/jpeg', 'png': 'image/png', 'webp': 'image/webp'},
+              'video': {'mp4': 'video/mp4', 'mov': 'video/quicktime', 'webm': 'video/webm'},
+            }[kind]!;
+            final file = await pick(c, types.keys.map((e) => '.$e').join(','));
+            if (file == null) return null;
+            final ext = file.name.split('.').last.toLowerCase();
+            if (!types.containsKey(ext)) throw 'نوع الملف غير مناسب';
+            if (file.size > 50 * 1024 * 1024) throw 'الملف أكبر من 50 MB';
+            if (c.mounted) toast(c, 'جاري الرفع...');
+            final bytes = (await file.arrayBuffer().toDart).toDart.asUint8List();
+            final name = '$now.$ext';
+            final res = await http.post(Uri.parse('$supaUrl/storage/v1/object/files/$name'),
+                headers: {...supaHeaders(), 'Content-Type': types[ext]!}, body: bytes);
+            if (res.statusCode != 200) {
+              supaToken = null;
+              throw 'فشل الرفع (${res.statusCode})';
+            }
+            return '$supaUrl/storage/v1/object/public/files/$name';
+          }
+
+          ''')
+
+          cut('File? local(String u)', 'String? youtubeId', r'''Future<void> save(BuildContext c, String u, String name, String ext) => run(c, () async {
+                toast(c, 'جاري التنزيل...');
+                try {
+                  final r = await http.get(Uri.parse(u));
+                  if (r.statusCode != 200) throw 'تعذر التنزيل';
+                  final url = web.URL.createObjectURL(web.Blob([r.bodyBytes.toJS].toJS));
+                  web.HTMLAnchorElement()
+                    ..href = url
+                    ..download = '$name.$ext'
+                    ..click();
+                } catch (_) {
+                  if (c.mounted) await open(c, u);
+                }
+              });
+
+          ''')
+
+          cut('class _YouTube extends', 'class Video extends', r'''class _YouTube extends State<YouTube> {
+            @override
+            Widget build(BuildContext context) => Scaffold(
+                  appBar: AppBar(title: Text(widget.title)),
+                  body: Center(
+                    child: AspectRatio(
+                      aspectRatio: 16 / 9,
+                      child: HtmlElementView.fromTagName(
+                        tagName: 'iframe',
+                        onElementCreated: (e) {
+                          final f = e as web.HTMLIFrameElement;
+                          f.src = 'https://www.youtube.com/embed/${widget.id}?playsinline=1';
+                          f.style.border = '0';
+                          f.allow = 'autoplay; encrypted-media; fullscreen';
+                        },
+                      ),
+                    ),
+                  ),
+                );
+          }
+
+          ''')
+
+          rep(r'late final v = local\(widget\.url\).*?;(?=\s*late final ready)', 'late final v = VideoPlayerController.networkUrl(Uri.parse(widget.url));')
+          rep(r'local\(direct\(url\)\) != null\s*\? Image\.file\(local\(direct\(url\)\)!\)\s*: Image\.network\(direct\(url\),',
+              'Image.network(direct(url), webHtmlElementStrategy: WebHtmlElementStrategy.fallback,')
+          rep(r'final saved = local\(widget\.url\);\s*if \(saved != null\) return saved\.readAsBytes\(\);', '')
+
+          cut('  Future<List<String>> ocr(int p', '  Future<void> reader(', r'''  Future<List<String>> ocr(int p, RegExp skip) async {
+              final page = await Printing.raster(await data, pages: [p], dpi: 150).first;
+              final png = base64Encode(await page.toPng());
+              final text = (await ocrText('data:image/png;base64,$png'.toJS).toDart).toDart;
+              return [
+                for (final x in text.split(RegExp(r'\n\s*\n|(?<=[.!?])\s+')))
+                  if (x.trim().length > 2 && x.contains(RegExp(r'[A-Za-z]{2}')) && !skip.hasMatch(x.trim())) x.trim().replaceAll(RegExp(r'\s+'), ' ')
+              ];
+            }
+
+          ''')
+
+          cut('Future<List<String>> translateAll(', 'class Reader extends', r'''@JS('ocrText')
+          external JSPromise<JSString> ocrText(JSString image);
+
+          Future<List<String>> translateAll(List<String> texts) async {
+            final out = <String>[];
+            for (final t in texts) {
+              final ar = isArabic(t);
+              final r = await http.get(Uri.https('translate.googleapis.com', '/translate_a/single',
+                  {'client': 'gtx', 'sl': ar ? 'ar' : 'en', 'tl': ar ? 'en' : 'ar', 'dt': 't', 'q': t}));
+              if (r.statusCode != 200) throw 'تعذرت الترجمة';
+              out.add((jsonDecode(r.body)[0] as List).map((x) => x[0]).join());
+            }
+            return out;
+          }
+
+          ''')
+          open('lib/main.dart', 'w', encoding='utf-8').write(s)
+
+          y = open('pubspec.yaml', encoding='utf-8').read()
+          y = re.sub(r'^flutter: \{uses-material-design: true\}$',
+              'flutter:\n  uses-material-design: true\n  fonts:\n    - family: Plex\n      fonts:\n        - asset: fonts/R.ttf\n        - asset: fonts/B.ttf\n          weight: 700', y, flags=re.M)
+          open('pubspec.yaml', 'w', encoding='utf-8').write(y)
+          EOF
+          python3 /tmp/web.py
+          sed -i "s/theme: ThemeData(/theme: ThemeData(fontFamily: 'Plex',/" lib/main.dart
+          mkdir -p fonts
+          F=https://raw.githubusercontent.com/google/fonts/main/ofl/ibmplexsansarabic/IBMPlexSansArabic
+          curl -fsSL $F-SemiBold.ttf -o fonts/R.ttf
+          curl -fsSL $F-Bold.ttf -o fonts/B.ttf
+          flutter create --platforms=web --project-name b .
+          rm -rf test
+          sed -i 's#</head>#<script src="https://cdn.jsdelivr.net/npm/tesseract.js@5.1.1/dist/tesseract.min.js"></script><script>window.ocrText=async(i)=>(await Tesseract.recognize(i,"eng")).data.text;</script><script src="https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.min.js"></script><script>pdfjsLib.GlobalWorkerOptions.workerSrc="https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.worker.min.js";</script></head>#' web/index.html
+          sed -i 's#<title>.*</title>#<title>الذكاء الاصطناعي B</title>#; s#\(apple-mobile-web-app-title" content="\)[^"]*#\1الذكاء B#' web/index.html
+      - run: |
+          flutter pub add web printing video_player
+          flutter build web --release --base-href "/${{ github.event.repository.name }}/"
+      - uses: actions/upload-pages-artifact@v3
+        with: {path: build/web}
+      - uses: actions/deploy-pages@v4
