@@ -7,6 +7,7 @@ import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:firebase_auth/firebase_auth.dart';
 import 'package:firebase_core/firebase_core.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_file_dialog/flutter_file_dialog.dart';
 import 'package:flutter_localizations/flutter_localizations.dart';
 import 'package:flutter_tts/flutter_tts.dart';
@@ -22,6 +23,7 @@ import 'package:webview_flutter/webview_flutter.dart';
 
 late SharedPreferences prefs;
 final theme = ValueNotifier(0);
+final snow = ValueNotifier(true);
 FirebaseFirestore get db => FirebaseFirestore.instance;
 bool get owner => FirebaseAuth.instance.currentUser != null;
 const sections = ['المواد', 'المحاضرات', 'أسئلة', 'الاختبارات', 'تسخيت', 'يوم الفاينل'];
@@ -31,6 +33,7 @@ Future<void> main() async {
   await Firebase.initializeApp();
   prefs = await SharedPreferences.getInstance();
   theme.value = prefs.getInt('theme') ?? 0;
+  snow.value = prefs.getBool('snow') ?? true;
   runApp(ValueListenableBuilder(
     valueListenable: theme,
     builder: (_, b, __) => MaterialApp(
@@ -125,8 +128,8 @@ class _Shell extends State<Shell> {
 
   @override
   Widget build(BuildContext context) {
-    const icons = [Icons.home, Icons.book, Icons.school, Icons.help, Icons.quiz, Icons.local_fire_department, Icons.flag];
-    final names = ['الرئيسية', ...sections];
+    const icons = [Icons.home, Icons.book, Icons.school, Icons.help, Icons.quiz, Icons.local_fire_department, Icons.flag, Icons.download_for_offline];
+    final names = ['الرئيسية', ...sections, 'التحميلات'];
     return Scaffold(
       appBar: AppBar(
         backgroundColor: Colors.transparent,
@@ -139,6 +142,16 @@ class _Shell extends State<Shell> {
               prefs.setInt('theme', theme.value);
             },
           ),
+          ValueListenableBuilder(
+            valueListenable: snow,
+            builder: (_, on, __) => IconButton(
+              icon: Icon(Icons.ac_unit, color: on ? null : Colors.grey),
+              onPressed: () {
+                snow.value = !on;
+                prefs.setBool('snow', !on);
+              },
+            ),
+          ),
           IconButton(icon: Icon(owner ? Icons.logout : Icons.person), onPressed: account),
         ],
       ),
@@ -146,8 +159,13 @@ class _Shell extends State<Shell> {
         IndexedStack(index: i, children: [
           const Home(),
           for (final s in sections) Section(s, key: ValueKey('$s$owner')),
+          if (i == sections.length + 1) const Downloads() else const SizedBox(),
         ]),
-        const Positioned.fill(child: IgnorePointer(child: Snow())),
+        Positioned.fill(
+          child: IgnorePointer(
+            child: ValueListenableBuilder(valueListenable: snow, builder: (_, on, __) => on ? const Snow() : const SizedBox()),
+          ),
+        ),
       ]),
       bottomNavigationBar: BottomNavigationBar(
         type: BottomNavigationBarType.fixed,
@@ -157,7 +175,7 @@ class _Shell extends State<Shell> {
         onTap: (v) => setState(() => i = v),
         items: [
           for (var n = 0; n < names.length; n++)
-            BottomNavigationBarItem(icon: Icon(icons[n]), label: '${names[n]}\n${const ['Home', 'Subjects', 'Lectures', 'Questions', 'Exams', 'Taskheet', 'Final Day'][n]}'),
+            BottomNavigationBarItem(icon: Icon(icons[n]), label: '${names[n]}\n${const ['Home', 'Subjects', 'Lectures', 'Questions', 'Exams', 'Taskheet', 'Final Day', 'Downloads'][n]}'),
         ],
       ),
     );
@@ -179,26 +197,33 @@ class _Snow extends State<Snow> with SingleTickerProviderStateMixin {
   }
 
   @override
-  Widget build(BuildContext context) => RepaintBoundary(child: CustomPaint(painter: Flakes(a)));
+  Widget build(BuildContext context) => RepaintBoundary(child: CustomPaint(painter: Flakes(a, Theme.of(context).brightness == Brightness.light)));
 }
 
 class Flakes extends CustomPainter {
-  Flakes(this.a) : super(repaint: a);
+  Flakes(this.a, this.light) : super(repaint: a);
   final Animation<double> a;
+  final bool light;
   @override
   void paint(Canvas c, Size s) {
     final r = Random(7);
     final p = Paint()
-      ..color = const Color(0x668FB8E8)
-      ..maskFilter = const MaskFilter.blur(BlurStyle.normal, 2);
+      ..color = const Color(0xDDFFFFFF)
+      ..maskFilter = const MaskFilter.blur(BlurStyle.normal, 1);
+    final edge = Paint()
+      ..color = const Color(0x55789BC0)
+      ..style = PaintingStyle.stroke;
     for (var i = 0; i < 25; i++) {
       final x = r.nextDouble() * s.width;
-      c.drawCircle(Offset(x, (r.nextDouble() + a.value) % 1 * s.height), 2 + r.nextDouble() * 2, p);
+      final o = Offset(x, (r.nextDouble() + a.value) % 1 * s.height);
+      final size = 2 + r.nextDouble() * 2;
+      c.drawCircle(o, size, p);
+      if (light) c.drawCircle(o, size, edge);
     }
   }
 
   @override
-  bool shouldRepaint(Flakes old) => false;
+  bool shouldRepaint(Flakes old) => old.light != light;
 }
 
 class Home extends StatefulWidget {
@@ -275,7 +300,104 @@ class _Home extends State<Home> {
           );
         }),
       ),
+      const Banner2(),
     ]);
+  }
+}
+
+class Banner2 extends StatefulWidget {
+  const Banner2({super.key});
+  @override
+  State<Banner2> createState() => _Banner2();
+}
+
+class _Banner2 extends State<Banner2> {
+  final stream = db.collection('banner').snapshots();
+
+  Future<void> change(List<QueryDocumentSnapshot<Map<String, dynamic>>> old) => run(context, () async {
+        final url = await upload(context, 'image');
+        if (url == null) return;
+        await db.collection('banner').add({'url': url, 't': now});
+        for (final x in old) {
+          if (mounted) await removeFile(context, x['url']);
+          await x.reference.delete();
+        }
+      });
+
+  Future<void> remove(List<QueryDocumentSnapshot<Map<String, dynamic>>> old) async {
+    if (!await sure(context) || !mounted) return;
+    run(context, () async {
+      for (final x in old) {
+        if (mounted) await removeFile(context, x['url']);
+        await x.reference.delete();
+      }
+    });
+  }
+
+  @override
+  Widget build(BuildContext context) => StreamBuilder(
+        stream: stream,
+        builder: (_, s) {
+          final l = s.data?.docs.toList() ?? [];
+          l.sort((a, b) => ((a['t'] ?? 0) as int).compareTo((b['t'] ?? 0) as int));
+          return Column(children: [
+            if (l.isNotEmpty)
+              ClipRRect(
+                borderRadius: BorderRadius.circular(16),
+                child: Image.network(l.last['url'], errorBuilder: (_, __, ___) => const Text('تعذر تحميل الصورة')),
+              ),
+            if (owner)
+              Wrap(spacing: 8, children: [
+                FilledButton(onPressed: () => change(l), child: Text(l.isEmpty ? '+ إضافة صورة' : 'تغيير الصورة')),
+                if (l.isNotEmpty) IconButton(icon: const Icon(Icons.delete), onPressed: () => remove(l)),
+              ]),
+          ]);
+        },
+      );
+}
+
+class Downloads extends StatefulWidget {
+  const Downloads({super.key});
+  @override
+  State<Downloads> createState() => _Downloads();
+}
+
+class _Downloads extends State<Downloads> {
+  @override
+  Widget build(BuildContext context) {
+    final all = prefs.getStringList('downloads') ?? [];
+    if (all.isEmpty) return const Center(child: Text('ماكو تحميلات داخل التطبيق'));
+    return ListView(children: [
+      for (final raw in all.reversed) item(Map<String, dynamic>.from(jsonDecode(raw)), raw, all),
+    ]);
+  }
+
+  Widget item(Map<String, dynamic> d, String raw, List<String> all) {
+    final String name = d['name'], ext = d['ext'], url = d['url'];
+    return Card(
+      child: ListTile(
+        leading: Icon(ext == 'pdf' ? Icons.picture_as_pdf : ext == 'mp4' ? Icons.movie : Icons.image),
+        title: Text(name),
+        onTap: () {
+          final f = local(url);
+          if (f == null) return toast(context, 'الملف غير موجود');
+          Navigator.push(context, MaterialPageRoute(builder: (_) => ext == 'pdf'
+              ? Viewer(name, url)
+              : ext == 'mp4' ? Video(name, url) : Scaffold(appBar: AppBar(title: Text(name)), body: InteractiveViewer(child: Center(child: Image.file(f))))));
+        },
+        trailing: IconButton(
+          icon: const Icon(Icons.delete),
+          onPressed: () async {
+            if (!await sure(context)) return;
+            final f = local(url);
+            if (f != null) await f.delete();
+            await prefs.remove('dl_$url');
+            await prefs.setStringList('downloads', [...all]..remove(raw));
+            if (mounted) setState(() {});
+          },
+        ),
+      ),
+    );
   }
 }
 
@@ -427,6 +549,8 @@ Future<void> save(BuildContext c, String u, String name, String ext) => run(c, (
         final f = File('${dir.path}/$now.$ext');
         await f.writeAsBytes(bytes);
         await prefs.setString('dl_$u', f.path);
+        final list = (prefs.getStringList('downloads') ?? []).where((x) => jsonDecode(x)['url'] != u).toList();
+        await prefs.setStringList('downloads', [...list, jsonEncode({'name': name, 'ext': ext, 'url': u})]);
       } else {
         final safe = name.replaceAll(RegExp(r'[\\/:*?"<>|]'), '_');
         final path = await FlutterFileDialog.saveFile(params: SaveFileDialogParams(data: bytes, fileName: '$safe.$ext'));
@@ -437,6 +561,32 @@ Future<void> save(BuildContext c, String u, String name, String ext) => run(c, (
 
 String? youtubeId(String u) =>
     RegExp(r'(?:youtu\.be/|youtube\.com/(?:watch\?(?:.*&)?v=|shorts/|live/|embed/))([\w-]{11})').firstMatch(u)?[1];
+
+class Rotate extends StatefulWidget {
+  const Rotate({super.key});
+  @override
+  State<Rotate> createState() => _Rotate();
+}
+
+class _Rotate extends State<Rotate> {
+  bool wide = false;
+  @override
+  void dispose() {
+    SystemChrome.setPreferredOrientations([]);
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) => IconButton(
+        icon: const Icon(Icons.screen_rotation),
+        onPressed: () {
+          wide = !wide;
+          SystemChrome.setPreferredOrientations(wide
+              ? [DeviceOrientation.landscapeLeft, DeviceOrientation.landscapeRight]
+              : [DeviceOrientation.portraitUp]);
+        },
+      );
+}
 
 class YouTube extends StatefulWidget {
   const YouTube(this.title, this.id, {super.key});
@@ -458,7 +608,7 @@ class _YouTube extends State<YouTube> {
     );
   @override
   Widget build(BuildContext context) => Scaffold(
-        appBar: AppBar(title: Text(widget.title)),
+        appBar: AppBar(title: Text(widget.title), actions: const [Rotate()]),
         body: Center(child: AspectRatio(aspectRatio: 16 / 9, child: WebViewWidget(controller: web))),
       );
 }
@@ -483,7 +633,14 @@ class _Video extends State<Video> {
 
   @override
   Widget build(BuildContext context) => Scaffold(
-        appBar: AppBar(title: Text(widget.title)),
+        appBar: AppBar(title: Text(widget.title), actions: [
+          PopupMenuButton<double>(
+            icon: const Icon(Icons.speed),
+            onSelected: v.setPlaybackSpeed,
+            itemBuilder: (_) => [for (final x in [0.5, 0.75, 1.0, 1.25, 1.5, 2.0]) PopupMenuItem(value: x, child: Text('${x}x'))],
+          ),
+          const Rotate(),
+        ]),
         body: FutureBuilder(
           future: ready,
           builder: (_, s) {
@@ -536,6 +693,47 @@ class Files extends StatelessWidget {
         if (c.mounted) toast(c, 'تم الرفع ✅');
       });
 
+  Future<void> addQuiz(BuildContext c) async {
+    final t = [for (var i = 0; i < 4; i++) TextEditingController()];
+    var right = 0;
+    final ok = await showDialog<bool>(
+      context: c,
+      builder: (d) => StatefulBuilder(
+        builder: (_, set) => AlertDialog(
+          title: const Text('سؤال اختبار'),
+          content: SingleChildScrollView(
+            child: Column(mainAxisSize: MainAxisSize.min, children: [
+              TextField(controller: t[0], decoration: const InputDecoration(labelText: 'السؤال')),
+              for (var i = 0; i < 3; i++)
+                Row(children: [
+                  Radio<int>(value: i, groupValue: right, onChanged: (v) => set(() => right = v!)),
+                  Expanded(child: TextField(controller: t[i + 1], decoration: InputDecoration(labelText: 'الاختيار ${i + 1} ${right == i ? '🟢' : '🔴'}'))),
+                ]),
+            ]),
+          ),
+          actions: [
+            TextButton(onPressed: () => Navigator.pop(d, false), child: const Text('إلغاء')),
+            FilledButton(
+              onPressed: () {
+                final v = [for (final e in t) e.text.trim()];
+                if (v.every((e) => e.isNotEmpty) && v.sublist(1).toSet().length == 3) Navigator.pop(d, true);
+              },
+              child: const Text('موافق'),
+            ),
+          ],
+        ),
+      ),
+    );
+    if (ok != true || !c.mounted) return;
+    final options = [for (var i = 1; i < 4; i++) t[i].text.trim()];
+    await run(c, () {
+      final b = db.batch()
+        ..set(db.collection('items').doc(), {'subject': id, 'name': t[0].text.trim(), 'url': options[right], 'wrong': [for (var i = 0; i < 3; i++) if (i != right) options[i]], 'options': options, 'kind': 'quiz', 't': now})
+        ..update(db.collection('subjects').doc(id), {'count': FieldValue.increment(1)});
+      return b.commit();
+    });
+  }
+
   Widget? del(BuildContext context, QueryDocumentSnapshot<Map<String, dynamic>> f) => !owner
       ? null
       : IconButton(
@@ -559,7 +757,8 @@ class Files extends StatelessWidget {
       return Card(child: ExpansionTile(title: Text(name), children: [Padding(padding: const EdgeInsets.all(12), child: SelectableText(url)), if (d != null) d]));
     }
     if (kind == 'quiz') {
-      return Card(child: Column(children: [Quiz(name, url, List<String>.from(f['wrong'])), if (d != null) d]));
+      final saved = f.data()['options'];
+      return Card(child: Column(children: [Quiz(name, url, List<String>.from(f['wrong']), saved == null ? null : List<String>.from(saved)), if (d != null) d]));
     }
     final download = IconButton(icon: const Icon(Icons.download), onPressed: () => save(context, direct(url), name, kind == 'pdf' ? 'pdf' : kind == 'video' ? 'mp4' : 'jpg'));
     if (kind == 'image') {
@@ -605,7 +804,7 @@ class Files extends StatelessWidget {
             Wrap(spacing: 8, children: [
               if (section == 'أسئلة' || section == 'يوم الفاينل') FilledButton(onPressed: () => add(context, 'qa', 'سؤال وجواب', ['السؤال', 'الجواب']), child: const Text('+ سؤال وجواب')),
               if (section == 'الاختبارات' || section == 'يوم الفاينل')
-                FilledButton(onPressed: () => add(context, 'quiz', 'سؤال اختبار', ['السؤال', 'الجواب الصح', 'غلط 1', 'غلط 2']), child: const Text('+ سؤال اختبار')),
+                FilledButton(onPressed: () => addQuiz(context), child: const Text('+ سؤال اختبار')),
               if (section == 'تسخيت') FilledButton(onPressed: () => addFile(context, 'image'), child: const Text('+ صورة من الجهاز')),
               if (section != 'الاختبارات') FilledButton(onPressed: () => add(context, 'pdf', 'رابط PDF'), child: const Text('+ رابط PDF')),
               if (section != 'الاختبارات') FilledButton(onPressed: () => addFile(context, 'pdf'), child: const Text('+ PDF من الجهاز')),
@@ -622,7 +821,8 @@ class Files extends StatelessWidget {
 }
 
 class Quiz extends StatefulWidget {
-  const Quiz(this.question, this.right, this.wrong, {super.key});
+  const Quiz(this.question, this.right, this.wrong, this.fixed, {super.key});
+  final List<String>? fixed;
   final String question, right;
   final List<String> wrong;
   @override
@@ -630,7 +830,7 @@ class Quiz extends StatefulWidget {
 }
 
 class _Quiz extends State<Quiz> {
-  late final options = [widget.right, ...widget.wrong]..shuffle();
+  late final options = widget.fixed ?? ([widget.right, ...widget.wrong]..shuffle());
   String? picked;
   @override
   Widget build(BuildContext context) => Padding(
@@ -643,7 +843,7 @@ class _Quiz extends State<Quiz> {
                 backgroundColor: picked == null ? null : o == widget.right ? Colors.green : o == picked ? Colors.red : null,
               ),
               onPressed: () => setState(() => picked ??= o),
-              child: Text(o),
+              child: Text(picked == null ? o : o == widget.right ? '🟢 $o' : o == picked ? '🔴 $o' : o),
             ),
         ]),
       );
@@ -758,7 +958,7 @@ class _Viewer extends State<Viewer> {
           },
         ),
         bottomNavigationBar: SafeArea(
-          child: Row(children: [
+          child: SizedBox(height: 56, child: Row(children: [
             const Padding(padding: EdgeInsets.all(8), child: Text('السرعة')),
             Expanded(
               child: Slider(
@@ -769,7 +969,7 @@ class _Viewer extends State<Viewer> {
                 onChangeEnd: (v) => prefs.setDouble('rate', v),
               ),
             ),
-          ]),
+          ])),
         ),
       );
 }
