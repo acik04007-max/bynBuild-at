@@ -135,7 +135,8 @@ class _Shell extends State<Shell> {
     return Scaffold(
       appBar: AppBar(
         backgroundColor: Colors.transparent,
-        title: Text(names[i]),
+        // دخول المالك: ضغطة مطوّلة على عنوان الصفحة
+        title: GestureDetector(onLongPress: account, child: Text(names[i])),
         actions: [
           IconButton(
             icon: const Icon(Icons.palette),
@@ -154,7 +155,7 @@ class _Shell extends State<Shell> {
               },
             ),
           ),
-          IconButton(icon: Icon(owner ? Icons.logout : Icons.person), onPressed: account),
+          if (owner) IconButton(icon: const Icon(Icons.logout), onPressed: account),
         ],
       ),
       body: Stack(children: [
