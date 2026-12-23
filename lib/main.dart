@@ -1,4 +1,11 @@
 import 'dart:async';
+import 'dart:convert';
+import 'dart:io';
+import 'package:file_picker/file_picker.dart';
+import 'package:flutter_file_dialog/flutter_file_dialog.dart';
+import 'package:path_provider/path_provider.dart';
+import 'package:video_player/video_player.dart';
+import 'package:youtube_player_iframe/youtube_player_iframe.dart';
 import 'dart:math';
 import 'dart:typed_data';
 import 'package:cloud_firestore/cloud_firestore.dart';
@@ -14,8 +21,10 @@ import 'package:syncfusion_flutter_pdf/pdf.dart';
 import 'package:syncfusion_flutter_pdfviewer/pdfviewer.dart';
 import 'package:url_launcher/url_launcher.dart';
 
+part 'media.dart';
+
 late SharedPreferences prefs;
-final beige = ValueNotifier(false);
+final theme = ValueNotifier(0);
 FirebaseFirestore get db => FirebaseFirestore.instance;
 bool get owner => FirebaseAuth.instance.currentUser != null;
 const sections = ['المواد', 'المحاضرات', 'أسئلة', 'الاختبارات', 'تسخيت', 'يوم الفاينل'];
@@ -24,17 +33,19 @@ Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
   await Firebase.initializeApp();
   prefs = await SharedPreferences.getInstance();
-  beige.value = prefs.getBool('beige') ?? false;
+  theme.value = prefs.getInt('theme') ?? 0;
   runApp(ValueListenableBuilder(
-    valueListenable: beige,
+    valueListenable: theme,
     builder: (_, b, __) => MaterialApp(
       debugShowCheckedModeBanner: false,
+      scaffoldMessengerKey: messenger,
       locale: const Locale('ar'),
       supportedLocales: const [Locale('ar')],
       localizationsDelegates: GlobalMaterialLocalizations.delegates,
       theme: ThemeData(
-        colorSchemeSeed: const Color(0xFF3F5F8F),
-        scaffoldBackgroundColor: b ? const Color(0xFFF3E9D7) : Colors.white,
+        colorSchemeSeed: const Color(0xFFDCB871),
+        brightness: b == 0 ? Brightness.dark : Brightness.light,
+        scaffoldBackgroundColor: const [Color(0xFF0D0E1A), Colors.white, Color(0xFFF3E9D7)][b],
       ),
       home: const Shell(),
     ),
@@ -125,11 +136,12 @@ class _Shell extends State<Shell> {
         backgroundColor: Colors.transparent,
         title: Text(names[i]),
         actions: [
+          IconButton(icon: const Icon(Icons.download), onPressed: () => Navigator.push(context, MaterialPageRoute(builder: (_) => const Downloads()))),
           IconButton(
             icon: const Icon(Icons.palette),
             onPressed: () {
-              beige.value = !beige.value;
-              prefs.setBool('beige', beige.value);
+              theme.value = (theme.value + 1) % 3;
+              prefs.setInt('theme', theme.value);
             },
           ),
           IconButton(icon: Icon(owner ? Icons.logout : Icons.person), onPressed: account),
@@ -148,7 +160,10 @@ class _Shell extends State<Shell> {
         selectedFontSize: 10,
         unselectedFontSize: 9,
         onTap: (v) => setState(() => i = v),
-        items: [for (var n = 0; n < names.length; n++) BottomNavigationBarItem(icon: Icon(icons[n]), label: names[n])],
+        items: [
+          for (var n = 0; n < names.length; n++)
+            BottomNavigationBarItem(icon: Icon(icons[n]), label: '${names[n]}\n${const ['Home', 'Subjects', 'Lectures', 'Questions', 'Exams', 'Taskheet', 'Final Day'][n]}'),
+        ],
       ),
     );
   }
@@ -198,7 +213,7 @@ class Home extends StatefulWidget {
 }
 
 class _Home extends State<Home> {
-  int left = 0, q = 0;
+  int study = 0, q = 0;
   bool on = false;
   late final Timer t;
   final quotes = db.collection('quotes').snapshots();
@@ -207,10 +222,7 @@ class _Home extends State<Home> {
     super.initState();
     t = Timer.periodic(const Duration(seconds: 1), (_) {
       setState(() {
-        if (on && left > 0 && --left == 0) {
-          on = false;
-          toast(context, 'خلص وقت الدراسة');
-        }
+        if (on) study++;
       });
     });
   }
@@ -228,18 +240,19 @@ class _Home extends State<Home> {
     final d = DateTime.now();
     const small = TextStyle(fontSize: 14, fontWeight: FontWeight.bold);
     return ListView(padding: const EdgeInsets.all(16), children: [
+      const Text('❄ WINTER EDITION 🎄', textAlign: TextAlign.center),
       const Text('تقنيات الذكاء الاصطناعي B', textAlign: TextAlign.center, style: small),
       const Text('Artificial Intelligence Techniques', textAlign: TextAlign.center, style: small),
       Card(
         child: Padding(
           padding: const EdgeInsets.all(16),
           child: Column(children: [
-            Text('${two(d.hour)}:${two(d.minute)}:${two(d.second)}'),
-            Text('${two(left ~/ 60)}:${two(left % 60)}', style: const TextStyle(fontSize: 48)),
+            const Text('⏰ عداد الوقت'),
+            Text('${two(d.hour)}:${two(d.minute)}:${two(d.second)}', style: const TextStyle(fontSize: 36)),
+            Text('⏱️ وقت المذاكرة: ${two(study ~/ 3600)}:${two(study ~/ 60 % 60)}:${two(study % 60)}'),
             Wrap(spacing: 8, children: [
-              for (final m in [15, 25, 50])
-                OutlinedButton(onPressed: () => setState(() => left = m * 60), child: Text('$m دقيقة')),
-              FilledButton(onPressed: left == 0 ? null : () => setState(() => on = !on), child: Text(on ? 'إيقاف' : 'ابدأ')),
+              FilledButton(onPressed: () => setState(() => on = !on), child: Text(on ? '⏸ إيقاف' : '▶️ ابدأ المذاكرة')),
+              OutlinedButton(onPressed: () => setState(() { study = 0; on = false; }), child: const Text('↺ تصفير')),
             ]),
           ]),
         ),
@@ -305,7 +318,7 @@ class Section extends StatelessWidget {
                     child: ListTile(
                       title: Text(s['name']),
                       subtitle: Text('عدد الملفات: ${s['count']}'),
-                      onTap: () => Navigator.push(context, MaterialPageRoute(builder: (_) => Files(s.id, s['name'], name == 'يوم الفاينل'))),
+                      onTap: () => Navigator.push(context, MaterialPageRoute(builder: (_) => Files(s.id, s['name'], name))),
                       trailing: owner
                           ? IconButton(
                               icon: const Icon(Icons.delete),
@@ -338,20 +351,81 @@ Future<void> open(BuildContext c, String u) => run(c, () async {
     });
 
 class Files extends StatelessWidget {
-  const Files(this.id, this.title, this.finalDay, {super.key});
-  final String id, title;
-  final bool finalDay;
+  const Files(this.id, this.title, this.section, {super.key});
+  final String id, title, section;
 
-  Future<void> add(BuildContext c, String kind, String label) async {
-    final r = await ask(c, label, ['العنوان', 'الرابط']);
+  Future<void> add(BuildContext c, String kind, String label, [List<String> labels = const ['العنوان', 'الرابط']]) async {
+    final r = await ask(c, label, labels);
     if (r == null || !c.mounted) return;
-    if (!r[1].startsWith('https://')) return toast(c, 'الرابط لازم يبدي بـ https://');
+    if (const ['pdf', 'link', 'image'].contains(kind) && !r[1].startsWith('https://')) return toast(c, 'الرابط لازم يبدي بـ https://');
     await run(c, () {
       final b = db.batch()
-        ..set(db.collection('items').doc(), {'subject': id, 'name': r[0], 'url': r[1], 'kind': kind, 't': now})
+        ..set(db.collection('items').doc(), {'subject': id, 'name': r[0], 'url': r[1], 'wrong': r.sublist(2), 'kind': kind, 't': now})
         ..update(db.collection('subjects').doc(id), {'count': FieldValue.increment(1)});
       return b.commit();
     });
+  }
+
+  Future<void> addFile(BuildContext c, String kind) => run(c, () async {
+        final up = await upload(c, kind);
+        if (up == null) return;
+        final b = db.batch()
+          ..set(db.collection('items').doc(), {'subject': id, 'name': up[0], 'url': up[1], 'wrong': [], 'kind': kind, 't': now})
+          ..update(db.collection('subjects').doc(id), {'count': FieldValue.increment(1)});
+        await b.commit();
+      });
+
+  Widget? del(BuildContext context, QueryDocumentSnapshot<Map<String, dynamic>> f) => !owner
+      ? null
+      : IconButton(
+          icon: const Icon(Icons.delete),
+          onPressed: () async {
+            if (!await sure(context) || !context.mounted) return;
+            run(context, () {
+              final b = db.batch()
+                ..delete(f.reference)
+                ..update(db.collection('subjects').doc(id), {'count': FieldValue.increment(-1)});
+              return b.commit();
+            });
+          },
+        );
+
+  Widget item(BuildContext context, QueryDocumentSnapshot<Map<String, dynamic>> f) {
+    final String kind = f['kind'], name = f['name'], url = f['url'];
+    final d = del(context, f);
+    if (kind == 'qa') {
+      return Card(child: ExpansionTile(title: Text(name), children: [Padding(padding: const EdgeInsets.all(12), child: SelectableText(url)), textDl(context, name, '$name\n\n$url'), if (d != null) d]));
+    }
+    if (kind == 'quiz') {
+      final wrong = List<String>.from(f['wrong']);
+      return Card(child: Column(children: [Quiz(name, url, wrong), textDl(context, name, '$name\n\n${([url, ...wrong]..shuffle()).join('\n')}\n\nالجواب: $url'), if (d != null) d]));
+    }
+    final download = IconButton(icon: const Icon(Icons.download), onPressed: () => download(context, name, direct(url), const {'pdf': 'pdf', 'video': 'mp4', 'image': 'jpg'}[kind] ?? ''));
+    if (kind == 'image') {
+      return Card(
+        child: Column(children: [
+          Text(name),
+          GestureDetector(
+            onTap: () => Navigator.push(context, MaterialPageRoute(builder: (_) => ImagePage(name, direct(url)))),
+            child: Image.network(direct(url), errorBuilder: (_, __, ___) => const Text('تعذر تحميل الصورة')),
+          ),
+          Row(mainAxisAlignment: MainAxisAlignment.center, children: [download, if (d != null) d]),
+        ]),
+      );
+    }
+    return Card(
+      child: ListTile(
+        title: Text(name),
+        trailing: Row(mainAxisSize: MainAxisSize.min, children: [
+          IconButton(
+            icon: Text(kind == 'pdf' ? '👁' : '▶', style: const TextStyle(fontSize: 20)),
+            onPressed: () => play(context, kind, name, url),
+          ),
+          if (kind != 'link') download,
+          if (d != null) d,
+        ]),
+      ),
+    );
   }
 
   @override
@@ -360,41 +434,51 @@ class Files extends StatelessWidget {
         body: Column(children: [
           if (owner)
             Wrap(spacing: 8, children: [
-              FilledButton(onPressed: () => add(context, 'pdf', 'رابط PDF'), child: const Text('إضافة PDF')),
-              if (finalDay) FilledButton(onPressed: () => add(context, 'link', 'فيديو أو رابط يوتيوب'), child: const Text('فيديو / يوتيوب')),
+              if (section == 'المواد' || section == 'يوم الفاينل') ...[
+                FilledButton(onPressed: () => addFile(context, 'pdf'), child: const Text('رفع PDF')),
+                FilledButton(onPressed: () => add(context, 'pdf', 'رابط PDF'), child: const Text('رابط PDF')),
+              ],
+              if (section == 'المحاضرات' || section == 'يوم الفاينل') ...[
+                FilledButton(onPressed: () => addFile(context, 'video'), child: const Text('رفع فيديو')),
+                FilledButton(onPressed: () => add(context, 'link', 'رابط يوتيوب'), child: const Text('رابط يوتيوب')),
+              ],
+              if (section == 'أسئلة' || section == 'يوم الفاينل')
+                FilledButton(onPressed: () => add(context, 'qa', 'سؤال وجواب', ['السؤال', 'الجواب']), child: const Text('+ سؤال وجواب')),
+              if (section == 'الاختبارات' || section == 'يوم الفاينل')
+                FilledButton(onPressed: () => add(context, 'quiz', 'سؤال اختبار', ['السؤال', 'الجواب الصح', 'غلط 1', 'غلط 2']), child: const Text('+ سؤال اختبار')),
+              if (section == 'تسخيت') FilledButton(onPressed: () => addFile(context, 'image'), child: const Text('رفع صورة')),
             ]),
           Expanded(
-            child: live(db.collection('items').where('subject', isEqualTo: id).snapshots(), (l) => ListView(children: [
-                  for (final f in l)
-                    Card(
-                      child: ListTile(
-                        title: Text(f['name']),
-                        trailing: Row(mainAxisSize: MainAxisSize.min, children: [
-                          IconButton(
-                            icon: Text(f['kind'] == 'pdf' ? '👁' : '▶', style: const TextStyle(fontSize: 20)),
-                            onPressed: () => f['kind'] == 'pdf'
-                                ? Navigator.push(context, MaterialPageRoute(builder: (_) => Viewer(f['name'], direct(f['url']))))
-                                : open(context, f['url']),
-                          ),
-                          IconButton(icon: const Icon(Icons.download), onPressed: () => open(context, direct(f['url']))),
-                          if (owner)
-                            IconButton(
-                              icon: const Icon(Icons.delete),
-                              onPressed: () async {
-                                if (!await sure(context) || !context.mounted) return;
-                                run(context, () {
-                                  final b = db.batch()
-                                    ..delete(f.reference)
-                                    ..update(db.collection('subjects').doc(id), {'count': FieldValue.increment(-1)});
-                                  return b.commit();
-                                });
-                              },
-                            ),
-                        ]),
-                      ),
-                    ),
-                ])),
+            child: live(db.collection('items').where('subject', isEqualTo: id).snapshots(), (l) => ListView(children: [for (final f in l) item(context, f)])),
           ),
+        ]),
+      );
+}
+
+class Quiz extends StatefulWidget {
+  const Quiz(this.question, this.right, this.wrong, {super.key});
+  final String question, right;
+  final List<String> wrong;
+  @override
+  State<Quiz> createState() => _Quiz();
+}
+
+class _Quiz extends State<Quiz> {
+  late final options = [widget.right, ...widget.wrong]..shuffle();
+  String? picked;
+  @override
+  Widget build(BuildContext context) => Padding(
+        padding: const EdgeInsets.all(12),
+        child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+          Text(widget.question),
+          for (final o in options)
+            OutlinedButton(
+              style: OutlinedButton.styleFrom(
+                backgroundColor: picked == null ? null : o == widget.right ? Colors.green : o == picked ? Colors.red : null,
+              ),
+              onPressed: () => setState(() => picked ??= o),
+              child: Text(o),
+            ),
         ]),
       );
 }
@@ -413,6 +497,7 @@ class _Viewer extends State<Viewer> {
   double rate = prefs.getDouble('rate') ?? 0.4;
 
   Future<Uint8List> load() async {
+    if (!widget.url.startsWith('http')) return File(widget.url).readAsBytes();
     final r = await http.get(Uri.parse(widget.url));
     if (r.statusCode != 200 || r.bodyBytes.length < 4 || String.fromCharCodes(r.bodyBytes.take(4)) != '%PDF') {
       throw 'مو ملف PDF';
