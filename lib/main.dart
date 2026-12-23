@@ -12,6 +12,8 @@ import 'package:flutter_file_dialog/flutter_file_dialog.dart';
 import 'package:flutter_localizations/flutter_localizations.dart';
 import 'package:flutter_tts/flutter_tts.dart';
 import 'package:google_mlkit_translation/google_mlkit_translation.dart';
+import 'package:google_mlkit_text_recognition/google_mlkit_text_recognition.dart';
+import 'package:printing/printing.dart' show Printing;
 import 'package:http/http.dart' as http;
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:syncfusion_flutter_pdf/pdf.dart';
@@ -907,8 +909,45 @@ class _Viewer extends State<Viewer> {
     }
     flush();
     doc.dispose();
-    if (list.isEmpty) throw 'ماكو نص بهاي الصفحة (يمكن صورة)';
+    // الصفحة صورة: نقرأ النص الإنكليزي منها
+    if (list.join().length < 40) {
+      if (mounted) toast(context, 'جاري قراءة النص من الصورة...');
+      final scanned = await ocr(p, skip);
+      if (scanned.isNotEmpty) return scanned;
+    }
+    if (list.isEmpty) throw 'ماكو نص بهاي الصفحة';
     return list;
+  }
+
+  Future<List<String>> ocr(int p, RegExp skip) async {
+    final page = await Printing.raster(await data, pages: [p], dpi: 220).first;
+    final dir = await getTemporaryDirectory();
+    final file = File('${dir.path}/ocr.png');
+    await file.writeAsBytes(await page.toPng());
+    final recognizer = TextRecognizer(script: TextRecognitionScript.latin);
+    try {
+      final result = await recognizer.processImage(InputImage.fromFilePath(file.path));
+      // نهمل الحروف المشوهة الناتجة من العمود العربي
+      final word = RegExp(r'''^[("“'‘]*([A-Z]?[a-z]+([’'\-][A-Za-z]+)*|[A-Z]{1,5}|\d+([.\-]\d+)*)[.,:;?!)"”'’]*$''');
+      bool english(String t) {
+        final w = t.split(RegExp(r'\s+'));
+        return t.contains(RegExp(r'[A-Za-z]{2}')) && w.where(word.hasMatch).length >= w.length * 0.6;
+      }
+
+      final list = <String>[];
+      for (final b in result.blocks) {
+        final text = b.lines
+            .where((l) => l.boundingBox.top < page.height * 0.91 && !skip.hasMatch(l.text) && english(l.text))
+            .map((l) => l.text.trim())
+            .join(' ');
+        for (final x in text.split(RegExp(r'(?<!\b(?:Dr|Mr|Mrs|Prof|Eng|Fig|e\.g|i\.e)\.)(?<=[.!?])\s+'))) {
+          if (x.isNotEmpty) list.add(x);
+        }
+      }
+      return list;
+    } finally {
+      await recognizer.close();
+    }
   }
 
   Future<void> reader({bool translate = false, bool play = false}) => run(context, () async {
