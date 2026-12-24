@@ -424,9 +424,9 @@ class Section extends StatelessWidget {
             icon: const Icon(Icons.add),
             label: const Text('إضافة مادة'),
             onPressed: () async {
-              final r = await ask(context, 'مادة جديدة', ['اسم المادة']);
+              final r = await ask(context, 'مادة جديدة', ['اسم المادة بالعربي', 'اسم المادة بالإنكليزي']);
               if (r != null && context.mounted) {
-                run(context, () => db.collection('subjects').add({'section': name, 'name': r[0], 'count': 0, 't': now}));
+                run(context, () => db.collection('subjects').add({'section': name, 'name': r[0], 'en': r[1], 'count': 0, 't': now}));
               }
             },
           ),
@@ -437,7 +437,10 @@ class Section extends StatelessWidget {
                     margin: const EdgeInsets.symmetric(horizontal: 12, vertical: 4),
                     child: ListTile(
                       title: Text(s['name']),
-                      subtitle: Text('عدد الملفات: ${s['count']}'),
+                      subtitle: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                        if (s.data()['en'] != null) Text(s.data()['en'], textDirection: TextDirection.ltr),
+                        Text('عدد الملفات: ${s['count']}'),
+                      ]),
                       onTap: () => Navigator.push(context, MaterialPageRoute(builder: (_) => Files(s.id, s['name'], name))),
                       trailing: owner
                           ? IconButton(
