@@ -92,32 +92,17 @@ Future<List<String>?> ask(BuildContext c, String title, List<String> labels, {bo
   );
 }
 
-typedef Docs = List<QueryDocumentSnapshot<Map<String, dynamic>>>;
-
-Widget live(Stream<QuerySnapshot<Map<String, dynamic>>> Function() stream, Widget Function(Docs) build) => Live(stream, build);
-
-class Live extends StatefulWidget {
-  const Live(this.stream, this.build, {super.key});
-  final Stream<QuerySnapshot<Map<String, dynamic>>> Function() stream;
-  final Widget Function(Docs) build;
-  @override
-  State<Live> createState() => _Live();
-}
-
-class _Live extends State<Live> {
-  late final stream = widget.stream();
-  @override
-  Widget build(BuildContext context) => StreamBuilder(
-        stream: stream,
-        builder: (_, s) {
-          if (s.hasError) return const Center(child: Text('تعذر التحميل، تأكد من الإنترنت'));
-          if (!s.hasData) return const Center(child: CircularProgressIndicator());
-          final d = s.data!.docs.toList()
-            ..sort((a, b) => ((a['t'] ?? 0) as int).compareTo((b['t'] ?? 0) as int));
-          return widget.build(d);
-        },
-      );
-}
+Widget live(Stream<QuerySnapshot<Map<String, dynamic>>> stream, Widget Function(List<QueryDocumentSnapshot<Map<String, dynamic>>>) build) =>
+    StreamBuilder(
+      stream: stream,
+      builder: (_, s) {
+        if (s.hasError) return const Center(child: Text('تعذر التحميل، تأكد من الإنترنت'));
+        if (!s.hasData) return const Center(child: CircularProgressIndicator());
+        final d = s.data!.docs.toList()
+          ..sort((a, b) => ((a['t'] ?? 0) as int).compareTo((b['t'] ?? 0) as int));
+        return build(d);
+      },
+    );
 
 int get now => DateTime.now().millisecondsSinceEpoch;
 
@@ -225,7 +210,9 @@ class Flakes extends CustomPainter {
   @override
   void paint(Canvas c, Size s) {
     final r = Random(7);
-    final p = Paint()..color = const Color(0xDDFFFFFF);
+    final p = Paint()
+      ..color = const Color(0xDDFFFFFF)
+      ..maskFilter = const MaskFilter.blur(BlurStyle.normal, 1);
     final edge = Paint()
       ..color = const Color(0x55789BC0)
       ..style = PaintingStyle.stroke;
@@ -252,21 +239,20 @@ class _Home extends State<Home> {
   int study = 0, q = 0;
   bool on = false;
   late final Timer t;
-  final tick = ValueNotifier(0);
   final quotes = db.collection('quotes').snapshots();
   @override
   void initState() {
     super.initState();
     t = Timer.periodic(const Duration(seconds: 1), (_) {
-      if (on) study++;
-      tick.value++;
+      setState(() {
+        if (on) study++;
+      });
     });
   }
 
   @override
   void dispose() {
     t.cancel();
-    tick.dispose();
     super.dispose();
   }
 
@@ -274,6 +260,7 @@ class _Home extends State<Home> {
 
   @override
   Widget build(BuildContext context) {
+    final d = DateTime.now();
     const small = TextStyle(fontSize: 14, fontWeight: FontWeight.bold);
     return ListView(padding: const EdgeInsets.all(16), children: [
       const Text('❄ WINTER EDITION 🎄', textAlign: TextAlign.center),
@@ -284,16 +271,8 @@ class _Home extends State<Home> {
           padding: const EdgeInsets.all(16),
           child: Column(children: [
             const Text('⏰ عداد الوقت'),
-            ValueListenableBuilder(
-              valueListenable: tick,
-              builder: (_, __, ___) {
-                final d = DateTime.now();
-                return Column(children: [
-                  Text('${two(d.hour)}:${two(d.minute)}:${two(d.second)}', style: const TextStyle(fontSize: 36)),
-                  Text('⏱️ وقت المذاكرة: ${two(study ~/ 3600)}:${two(study ~/ 60 % 60)}:${two(study % 60)}'),
-                ]);
-              },
-            ),
+            Text('${two(d.hour)}:${two(d.minute)}:${two(d.second)}', style: const TextStyle(fontSize: 36)),
+            Text('⏱️ وقت المذاكرة: ${two(study ~/ 3600)}:${two(study ~/ 60 % 60)}:${two(study % 60)}'),
             Wrap(spacing: 8, children: [
               FilledButton(onPressed: () => setState(() => on = !on), child: Text(on ? '⏸ إيقاف' : '▶️ ابدأ المذاكرة')),
               OutlinedButton(onPressed: () => setState(() { study = 0; on = false; }), child: const Text('↺ تصفير')),
@@ -303,7 +282,7 @@ class _Home extends State<Home> {
       ),
       SizedBox(
         height: 220,
-        child: live(() => quotes, (l) {
+        child: live(quotes, (l) {
           final doc = l.isEmpty ? null : l[q % l.length];
           return Card(
             child: Column(mainAxisAlignment: MainAxisAlignment.center, children: [
@@ -368,7 +347,7 @@ class _Banner2 extends State<Banner2> {
             if (l.isNotEmpty)
               ClipRRect(
                 borderRadius: BorderRadius.circular(16),
-                child: FastImage(l.last['url'], height: 200),
+                child: Image.network(l.last['url'], errorBuilder: (_, __, ___) => const Text('تعذر تحميل الصورة')),
               ),
             if (owner)
               Wrap(spacing: 8, children: [
@@ -452,12 +431,9 @@ class Section extends StatelessWidget {
             },
           ),
         Expanded(
-          child: live(() => db.collection('subjects').where('section', isEqualTo: name).snapshots(), (l) => ListView.builder(
-                itemCount: l.length,
-                itemBuilder: (_, i) {
-                  final s = l[i];
-                  return Card(
-                    key: ValueKey(s.id),
+          child: live(db.collection('subjects').where('section', isEqualTo: name).snapshots(), (l) => ListView(children: [
+                for (final s in l)
+                  Card(
                     margin: const EdgeInsets.symmetric(horizontal: 12, vertical: 4),
                     child: ListTile(
                       title: Text(s['name']),
@@ -483,9 +459,8 @@ class Section extends StatelessWidget {
                             )
                           : null,
                     ),
-                  );
-                },
-              )),
+                  ),
+              ])),
         ),
       ]);
 }
@@ -551,105 +526,6 @@ Future<void> removeFile(BuildContext c, String u) async {
   if (res.statusCode != 200) throw 'تعذر حذف الملف من السيرفر';
 }
 
-// رابط Drive المباشر بدون تحويلات ولا صفحة تحذير (للتنزيل فقط)
-Uri fast(String u) {
-  final m = RegExp(r'drive\.google\.com/uc\?export=download&id=([\w-]+)').firstMatch(u);
-  return Uri.parse(m == null ? u : 'https://drive.usercontent.google.com/download?id=${m[1]}&export=download&confirm=t');
-}
-
-final client = http.Client();
-final loading = <String, Future<File>>{};
-final progress = <String, ValueNotifier<double?>>{};
-
-ValueNotifier<double?> progressOf(String u) => progress.putIfAbsent(u, () => ValueNotifier<double?>(null));
-
-// يرجع الملف من الهاتف، وينزله مرة واحدة فقط إذا مو موجود
-Future<File> cached(String u) {
-  final saved = local(u);
-  if (saved != null) return Future.value(saved);
-  return loading[u] ??= fetch(u).whenComplete(() {
-    loading.remove(u);
-  });
-}
-
-Future<File> fetch(String u) async {
-  final dir = await getApplicationCacheDirectory();
-  final file = File('${dir.path}/c_${base64Url.encode(hashName(u))}');
-  if (await file.exists()) return file;
-  final res = await client.send(http.Request('GET', fast(u)));
-  if (res.statusCode != 200 || (res.headers['content-type'] ?? '').contains('text/html')) {
-    throw 'الرابط لا يعطي ملفًا مباشرًا';
-  }
-  final part = File('${file.path}.part');
-  final sink = part.openWrite();
-  final bar = progressOf(u)..value = null;
-  final total = res.contentLength ?? 0;
-  var got = 0;
-  try {
-    await sink.addStream(res.stream.map((chunk) {
-      got += chunk.length;
-      if (total > 0) bar.value = got / total;
-      return chunk;
-    }));
-    await sink.close();
-  } catch (_) {
-    await sink.close();
-    if (await part.exists()) await part.delete();
-    rethrow;
-  }
-  return part.rename(file.path);
-}
-
-// اسم قصير وثابت لكل رابط (FNV)
-List<int> hashName(String u) {
-  var a = 0x811c9dc5, b = 0x01000193;
-  for (final c in u.codeUnits) {
-    a = ((a ^ c) * 0x01000193) & 0xFFFFFFFF;
-    b = ((b + c) * 0x811c9dc5) & 0xFFFFFFFF;
-  }
-  return [for (final x in [a, b]) for (var i = 0; i < 32; i += 8) (x >> i) & 0xFF];
-}
-
-class FastImage extends StatefulWidget {
-  const FastImage(this.url, {this.height, this.full = false, super.key});
-  final String url;
-  final double? height;
-  final bool full;
-  @override
-  State<FastImage> createState() => _FastImage();
-}
-
-class _FastImage extends State<FastImage> {
-  late Future<File> file = cached(widget.url);
-
-  @override
-  void didUpdateWidget(FastImage old) {
-    super.didUpdateWidget(old);
-    if (old.url != widget.url) file = cached(widget.url);
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    const error = Center(child: Text('تعذر تحميل الصورة'));
-    final m = MediaQuery.of(context);
-    return SizedBox(
-      height: widget.height,
-      child: FutureBuilder(
-        future: file,
-        builder: (_, s) {
-          if (s.hasError) return error;
-          if (!s.hasData) return const Center(child: CircularProgressIndicator());
-          // نفك الصورة بحجم الشاشة حتى ما يعلق التمرير
-          return Image.file(s.data!,
-              fit: BoxFit.contain,
-              cacheWidth: widget.full ? null : (m.size.width * m.devicePixelRatio).round(),
-              errorBuilder: (_, __, ___) => error);
-        },
-      ),
-    );
-  }
-}
-
 // الملف المحفوظ داخل التطبيق إن وجد
 File? local(String u) {
   final p = prefs.getString('dl_$u');
@@ -666,7 +542,14 @@ Future<void> save(BuildContext c, String u, String name, String ext) => run(c, (
       );
       if (inside == null || !c.mounted) return;
       toast(c, 'جاري التنزيل...');
-      final bytes = await (await cached(u)).readAsBytes();
+      var bytes = await local(u)?.readAsBytes();
+      if (bytes == null) {
+        final r = await http.get(Uri.parse(u));
+        if (r.statusCode != 200 || (r.headers['content-type'] ?? '').contains('text/html')) {
+          throw 'الرابط لا يعطي ملفًا مباشرًا';
+        }
+        bytes = r.bodyBytes;
+      }
       if (inside) {
         final dir = await getApplicationDocumentsDirectory();
         final f = File('${dir.path}/$now.$ext');
@@ -771,18 +654,7 @@ class _Video extends State<Video> {
             if (s.connectionState != ConnectionState.done) return const Center(child: CircularProgressIndicator());
             return Center(
               child: Column(mainAxisSize: MainAxisSize.min, children: [
-                Flexible(
-                  child: AspectRatio(
-                    aspectRatio: v.value.aspectRatio,
-                    child: Stack(alignment: Alignment.center, children: [
-                      VideoPlayer(v),
-                      ValueListenableBuilder(
-                        valueListenable: v,
-                        builder: (_, x, __) => x.isBuffering ? const CircularProgressIndicator() : const SizedBox(),
-                      ),
-                    ]),
-                  ),
-                ),
+                Flexible(child: AspectRatio(aspectRatio: v.value.aspectRatio, child: VideoPlayer(v))),
                 VideoProgressIndicator(v, allowScrubbing: true),
                 ValueListenableBuilder(
                   valueListenable: v,
@@ -899,13 +771,9 @@ class Files extends StatelessWidget {
       return Card(
         child: Column(children: [
           Text(name),
-          GestureDetector(
-            onTap: () => Navigator.push(context, MaterialPageRoute(builder: (_) => Scaffold(
-                  appBar: AppBar(title: Text(name)),
-                  body: InteractiveViewer(maxScale: 5, child: Center(child: FastImage(direct(url), full: true))),
-                ))),
-            child: FastImage(direct(url), height: 320),
-          ),
+          local(direct(url)) != null
+              ? Image.file(local(direct(url))!)
+              : Image.network(direct(url), errorBuilder: (_, __, ___) => const Text('تعذر تحميل الصورة')),
           Row(mainAxisAlignment: MainAxisAlignment.center, children: [download, if (d != null) d]),
         ]),
       );
@@ -952,8 +820,7 @@ class Files extends StatelessWidget {
                 FilledButton(onPressed: () => addFile(context, 'video'), child: const Text('+ فيديو من الجهاز')),
             ]),
           Expanded(
-            child: live(() => db.collection('items').where('subject', isEqualTo: id).snapshots(),
-                (l) => ListView.builder(itemCount: l.length, itemBuilder: (_, i) => KeyedSubtree(key: ValueKey(l[i].id), child: item(context, l[i])))),
+            child: live(db.collection('items').where('subject', isEqualTo: id).snapshots(), (l) => ListView(children: [for (final f in l) item(context, f)])),
           ),
         ]),
       );
@@ -968,15 +835,11 @@ class Quiz extends StatefulWidget {
   State<Quiz> createState() => _Quiz();
 }
 
-class _Quiz extends State<Quiz> with AutomaticKeepAliveClientMixin {
-  @override
-  bool get wantKeepAlive => picked != null;
+class _Quiz extends State<Quiz> {
   late final options = widget.fixed ?? ([widget.right, ...widget.wrong]..shuffle());
   String? picked;
   @override
-  Widget build(BuildContext context) {
-    super.build(context);
-    return Padding(
+  Widget build(BuildContext context) => Padding(
         padding: const EdgeInsets.all(12),
         child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
           Text(widget.question),
@@ -985,15 +848,11 @@ class _Quiz extends State<Quiz> with AutomaticKeepAliveClientMixin {
               style: OutlinedButton.styleFrom(
                 backgroundColor: picked == null ? null : o == widget.right ? Colors.green : o == picked ? Colors.red : null,
               ),
-              onPressed: () {
-                setState(() => picked ??= o);
-                updateKeepAlive();
-              },
+              onPressed: () => setState(() => picked ??= o),
               child: Text(picked == null ? o : o == widget.right ? '🟢 $o' : o == picked ? '🔴 $o' : o),
             ),
         ]),
       );
-  }
 }
 
 class Viewer extends StatefulWidget {
@@ -1010,26 +869,17 @@ class _Viewer extends State<Viewer> {
   double rate = prefs.getDouble('rate') ?? 0.4;
 
   Future<Uint8List> load() async {
-    final file = await cached(widget.url);
-    final bytes = await file.readAsBytes();
-    if (bytes.length < 4 || String.fromCharCodes(bytes.take(4)) != '%PDF') {
-      if (local(widget.url) == null) await file.delete();
+    final saved = local(widget.url);
+    if (saved != null) return saved.readAsBytes();
+    final r = await http.get(Uri.parse(widget.url));
+    if (r.statusCode != 200 || r.bodyBytes.length < 4 || String.fromCharCodes(r.bodyBytes.take(4)) != '%PDF') {
       throw 'مو ملف PDF';
     }
-    return bytes;
-  }
-
-  bool full = false;
-
-  // ملء الشاشة مثل WPS
-  void setFull(bool value) {
-    SystemChrome.setEnabledSystemUIMode(value ? SystemUiMode.immersiveSticky : SystemUiMode.edgeToEdge);
-    setState(() => full = value);
+    return r.bodyBytes;
   }
 
   @override
   void dispose() {
-    SystemChrome.setEnabledSystemUIMode(SystemUiMode.edgeToEdge);
     tts.stop();
     super.dispose();
   }
@@ -1160,9 +1010,7 @@ class _Viewer extends State<Viewer> {
 
   @override
   Widget build(BuildContext context) => Scaffold(
-        floatingActionButton: full ? FloatingActionButton.small(onPressed: () => setFull(false), child: const Icon(Icons.fullscreen_exit)) : null,
-        appBar: full ? null : AppBar(title: Text(widget.title), actions: [
-          IconButton(icon: const Icon(Icons.fullscreen), onPressed: () => setFull(true)),
+        appBar: AppBar(title: Text(widget.title), actions: [
           IconButton(icon: const Icon(Icons.translate), onPressed: translate),
           IconButton(icon: const Icon(Icons.volume_up), onPressed: speak),
           IconButton(icon: const Icon(Icons.stop), onPressed: tts.stop),
@@ -1172,27 +1020,11 @@ class _Viewer extends State<Viewer> {
           future: data,
           builder: (_, s) {
             if (s.hasError) return const Center(child: Text('تعذر فتح الملف. تأكد من الإنترنت وأن الرابط متاح للجميع'));
-            if (!s.hasData) {
-              return Center(
-                child: ValueListenableBuilder(
-                  valueListenable: progressOf(widget.url),
-                  builder: (_, p, __) => Column(mainAxisSize: MainAxisSize.min, children: [
-                    CircularProgressIndicator(value: p),
-                    if (p != null) Text('${(p * 100).toInt()}%'),
-                  ]),
-                ),
-              );
-            }
-            return SfPdfViewer.memory(s.data!,
-                controller: pdf,
-                pageLayoutMode: PdfPageLayoutMode.continuous,
-                scrollDirection: PdfScrollDirection.vertical,
-                pageSpacing: 2,
-                enableTextSelection: false,
-                canShowScrollHead: true);
+            if (!s.hasData) return const Center(child: CircularProgressIndicator());
+            return SfPdfViewer.memory(s.data!, controller: pdf, pageLayoutMode: PdfPageLayoutMode.single);
           },
         ),
-        bottomNavigationBar: full ? null : SafeArea(
+        bottomNavigationBar: SafeArea(
           child: SizedBox(height: 56, child: Row(children: [
             const Padding(padding: EdgeInsets.all(8), child: Text('السرعة')),
             Expanded(
