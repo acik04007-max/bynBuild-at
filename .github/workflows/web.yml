@@ -102,77 +102,12 @@ jobs:
 
           ''')
 
-          cut('// رابط Drive المباشر', 'String? youtubeId', r'''// رابط Drive المباشر
-          Uri fast(String u) {
-            final m = RegExp(r'drive\.google\.com/uc\?export=download&id=([\w-]+)').firstMatch(u);
-            return Uri.parse(m == null ? u : 'https://drive.usercontent.google.com/download?id=${m[1]}&export=download&confirm=t');
-          }
-
-          final client = http.Client();
-          final loading = <String, Future<Uint8List>>{};
-          final progress = <String, ValueNotifier<double?>>{};
-
-          ValueNotifier<double?> progressOf(String u) => progress.putIfAbsent(u, () => ValueNotifier<double?>(null));
-
-          // ينزل الملف مرة واحدة ويخزنه بالمتصفح
-          Future<Uint8List> cached(String u) => loading[u] ??= fetch(u).whenComplete(() {
-                loading.remove(u);
-              });
-
-          Future<Uint8List> fetch(String u) async {
-            web.Cache? cache;
-            try {
-              cache = await web.window.caches.open('files').toDart;
-              final hit = await cache.match(u.toJS).toDart;
-              if (hit != null) return (await (hit as web.Response).arrayBuffer().toDart).toDart.asUint8List();
-            } catch (_) {}
-            Uint8List bytes;
-            try {
-              bytes = await download(fast(u), progressOf(u));
-            } catch (_) {
-              bytes = await download(Uri.parse(u), progressOf(u));
-            }
-            try {
-              await cache?.put(u.toJS, web.Response(bytes.toJS)).toDart;
-            } catch (_) {}
-            return bytes;
-          }
-
-          Future<Uint8List> download(Uri url, ValueNotifier<double?> bar) async {
-            bar.value = null;
-            final res = await client.send(http.Request('GET', url));
-            if (res.statusCode != 200 || (res.headers['content-type'] ?? '').contains('text/html')) {
-              throw 'تعذر التنزيل';
-            }
-            final total = res.contentLength ?? 0;
-            final data = BytesBuilder(copy: false);
-            await for (final chunk in res.stream) {
-              data.add(chunk);
-              if (total > 0) bar.value = min(1.0, data.length / total);
-            }
-            return data.takeBytes();
-          }
-
-          class FastImage extends StatelessWidget {
-            const FastImage(this.url, {this.height, this.full = false, super.key});
-            final String url;
-            final double? height;
-            final bool full;
-            @override
-            Widget build(BuildContext context) => SizedBox(
-                  height: height,
-                  child: Image.network(url,
-                      fit: BoxFit.contain,
-                      webHtmlElementStrategy: WebHtmlElementStrategy.fallback,
-                      errorBuilder: (_, __, ___) => const Center(child: Text('تعذر تحميل الصورة'))),
-                );
-          }
-
-          Future<void> save(BuildContext c, String u, String name, String ext) => run(c, () async {
+          cut('File? local(String u)', 'String? youtubeId', r'''Future<void> save(BuildContext c, String u, String name, String ext) => run(c, () async {
                 toast(c, 'جاري التنزيل...');
                 try {
-                  final bytes = await cached(u);
-                  final url = web.URL.createObjectURL(web.Blob([bytes.toJS].toJS));
+                  final r = await http.get(Uri.parse(u));
+                  if (r.statusCode != 200) throw 'تعذر التنزيل';
+                  final url = web.URL.createObjectURL(web.Blob([r.bodyBytes.toJS].toJS));
                   web.HTMLAnchorElement()
                     ..href = url
                     ..download = '$name.$ext'
@@ -208,15 +143,9 @@ jobs:
           ''')
 
           rep(r'late final v = local\(widget\.url\).*?;(?=\s*late final ready)', 'late final v = VideoPlayerController.networkUrl(Uri.parse(widget.url));')
-          cut('  Future<Uint8List> load() async {', '  bool full = false;', r'''  Future<Uint8List> load() async {
-              final bytes = await cached(widget.url);
-              if (bytes.length < 4 || String.fromCharCodes(bytes.take(4)) != '%PDF') {
-                throw 'مو ملف PDF';
-              }
-              return bytes;
-            }
-
-          ''')
+          rep(r'local\(direct\(url\)\) != null\s*\? Image\.file\(local\(direct\(url\)\)!\)\s*: Image\.network\(direct\(url\),',
+              'Image.network(direct(url), webHtmlElementStrategy: WebHtmlElementStrategy.fallback,')
+          rep(r'final saved = local\(widget\.url\);\s*if \(saved != null\) return saved\.readAsBytes\(\);', '')
 
           cut('  Future<List<String>> ocr(int p', '  Future<void> reader(', r'''  Future<List<String>> ocr(int p, RegExp skip) async {
               final page = await Printing.raster(await data, pages: [p], dpi: 150).first;
