@@ -878,8 +878,17 @@ class _Viewer extends State<Viewer> {
     return r.bodyBytes;
   }
 
+  bool full = false;
+
+  // ملء الشاشة مثل WPS
+  void setFull(bool value) {
+    SystemChrome.setEnabledSystemUIMode(value ? SystemUiMode.immersiveSticky : SystemUiMode.edgeToEdge);
+    setState(() => full = value);
+  }
+
   @override
   void dispose() {
+    SystemChrome.setEnabledSystemUIMode(SystemUiMode.edgeToEdge);
     tts.stop();
     super.dispose();
   }
@@ -1010,7 +1019,9 @@ class _Viewer extends State<Viewer> {
 
   @override
   Widget build(BuildContext context) => Scaffold(
-        appBar: AppBar(title: Text(widget.title), actions: [
+        floatingActionButton: full ? FloatingActionButton.small(onPressed: () => setFull(false), child: const Icon(Icons.fullscreen_exit)) : null,
+        appBar: full ? null : AppBar(title: Text(widget.title), actions: [
+          IconButton(icon: const Icon(Icons.fullscreen), onPressed: () => setFull(true)),
           IconButton(icon: const Icon(Icons.translate), onPressed: translate),
           IconButton(icon: const Icon(Icons.volume_up), onPressed: speak),
           IconButton(icon: const Icon(Icons.stop), onPressed: tts.stop),
@@ -1021,10 +1032,10 @@ class _Viewer extends State<Viewer> {
           builder: (_, s) {
             if (s.hasError) return const Center(child: Text('تعذر فتح الملف. تأكد من الإنترنت وأن الرابط متاح للجميع'));
             if (!s.hasData) return const Center(child: CircularProgressIndicator());
-            return SfPdfViewer.memory(s.data!, controller: pdf, pageLayoutMode: PdfPageLayoutMode.single);
+            return SfPdfViewer.memory(s.data!, controller: pdf, pageLayoutMode: PdfPageLayoutMode.continuous, scrollDirection: PdfScrollDirection.vertical);
           },
         ),
-        bottomNavigationBar: SafeArea(
+        bottomNavigationBar: full ? null : SafeArea(
           child: SizedBox(height: 56, child: Row(children: [
             const Padding(padding: EdgeInsets.all(8), child: Text('السرعة')),
             Expanded(
