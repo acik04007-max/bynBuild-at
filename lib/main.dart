@@ -90,8 +90,8 @@ Future<void> run(BuildContext c, Future Function() f) async {
   }
 }
 
-Future<List<String>?> ask(BuildContext c, String title, List<String> labels, {bool secret = false}) {
-  final t = [for (final _ in labels) TextEditingController()];
+Future<List<String>?> ask(BuildContext c, String title, List<String> labels, {bool secret = false, List<String> values = const []}) {
+  final t = [for (var i = 0; i < labels.length; i++) TextEditingController(text: i < values.length ? values[i] : '')];
   return showDialog<List<String>>(
     context: c,
     builder: (d) => AlertDialog(
@@ -449,7 +449,16 @@ class Section extends StatelessWidget {
                       ]),
                       onTap: () => Navigator.push(context, MaterialPageRoute(builder: (_) => Files(s.id, s['name'], name))),
                       trailing: owner
-                          ? IconButton(
+                          ? Row(mainAxisSize: MainAxisSize.min, children: [
+                            IconButton(
+                              icon: const Icon(Icons.edit),
+                              onPressed: () async {
+                                final r = await ask(context, 'تعديل اسم المادة', ['اسم المادة بالعربي', 'اسم المادة بالإنكليزي'],
+                                    values: [s['name'], s.data()['en'] ?? '']);
+                                if (r != null && context.mounted) run(context, () => s.reference.update({'name': r[0], 'en': r[1]}));
+                              },
+                            ),
+                            IconButton(
                               icon: const Icon(Icons.delete),
                               onPressed: () async {
                                 if (!await sure(context) || !context.mounted) return;
@@ -463,6 +472,7 @@ class Section extends StatelessWidget {
                                 });
                               },
                             )
+                          ])
                           : null,
                     ),
                   ),
