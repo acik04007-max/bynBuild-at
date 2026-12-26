@@ -6,6 +6,7 @@ import 'dart:typed_data';
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:firebase_auth/firebase_auth.dart';
 import 'package:firebase_core/firebase_core.dart';
+import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_file_dialog/flutter_file_dialog.dart';
@@ -48,6 +49,8 @@ Future<void> main() async {
         brightness: b == 0 ? Brightness.dark : Brightness.light,
         scaffoldBackgroundColor: const [Color(0xFF07162E), Colors.white, Color(0xFFF3E9D7)][b],
       ),
+      // خط عريض بكل الواجهات
+      builder: (c, child) => MediaQuery(data: MediaQuery.of(c).copyWith(boldText: true), child: child!),
       home: const Shell(),
     ),
   ));
@@ -347,7 +350,7 @@ class _Banner2 extends State<Banner2> {
             if (l.isNotEmpty)
               ClipRRect(
                 borderRadius: BorderRadius.circular(16),
-                child: Image.network(l.last['url'], errorBuilder: (_, __, ___) => const Text('تعذر تحميل الصورة')),
+                child: Picture(l.last['url'], 'الجدول'),
               ),
             if (owner)
               Wrap(spacing: 8, children: [
@@ -432,6 +435,7 @@ class Section extends StatelessWidget {
           ),
         Expanded(
           child: live(db.collection('subjects').where('section', isEqualTo: name).snapshots(), (l) => ListView(children: [
+                if (name == 'تسخيت') const Warmup(),
                 for (final s in l)
                   Card(
                     margin: const EdgeInsets.symmetric(horizontal: 12, vertical: 4),
@@ -465,9 +469,12 @@ class Section extends StatelessWidget {
       ]);
 }
 
+String? driveId(String u) =>
+    RegExp(r'drive(?:\.usercontent)?\.google\.com/(?:file/d/|open\?id=|uc\?.*?id=|download\?id=)([\w-]+)').firstMatch(u)?[1];
+
 String direct(String u) {
-  final m = RegExp(r'drive\.google\.com/(?:file/d/|open\?id=|uc\?.*id=)([\w-]+)').firstMatch(u);
-  return m == null ? u : 'https://drive.google.com/uc?export=download&id=${m[1]}';
+  final id = driveId(u);
+  return id == null ? u : 'https://drive.usercontent.google.com/download?id=$id&export=download&confirm=t';
 }
 
 Future<void> open(BuildContext c, String u) => run(c, () async {
@@ -526,10 +533,24 @@ Future<void> removeFile(BuildContext c, String u) async {
   if (res.statusCode != 200) throw 'تعذر حذف الملف من السيرفر';
 }
 
+// يحفظ نسخة من الملف حتى يفتح فوراً بالمرة الجاية (لا يعمل شيئاً في الموقع)
+void Function(String, Uint8List) keep = (_, __) {};
+
 // الملف المحفوظ داخل التطبيق إن وجد
 File? local(String u) {
-  final p = prefs.getString('dl_$u');
-  return p != null && File(p).existsSync() ? File(p) : null;
+  keep = (url, bytes) async {
+    try {
+      final dir = await getTemporaryDirectory();
+      final f = File('${dir.path}/c_$now.pdf');
+      await f.writeAsBytes(bytes);
+      await prefs.setString('c_$url', f.path);
+    } catch (_) {}
+  };
+  for (final key in ['dl_$u', 'c_$u']) {
+    final p = prefs.getString(key);
+    if (p != null && File(p).existsSync()) return File(p);
+  }
+  return null;
 }
 
 Future<void> save(BuildContext c, String u, String name, String ext) => run(c, () async {
@@ -826,6 +847,74 @@ class Files extends StatelessWidget {
       );
 }
 
+// صورة تنفتح بملء الشاشة ويمكن تنزيلها
+class Picture extends StatelessWidget {
+  const Picture(this.url, this.name, {super.key});
+  final String url, name;
+  @override
+  Widget build(BuildContext context) => GestureDetector(
+        onTap: () => Navigator.push(
+          context,
+          MaterialPageRoute(
+            builder: (c) => Scaffold(
+              appBar: AppBar(title: Text(name), actions: [
+                IconButton(icon: const Icon(Icons.download), onPressed: () => save(c, url, name, 'jpg')),
+              ]),
+              body: InteractiveViewer(maxScale: 6, child: Center(child: Image.network(url))),
+            ),
+          ),
+        ),
+        child: Image.network(url, errorBuilder: (_, __, ___) => const Text('تعذر تحميل الصورة')),
+      );
+}
+
+class Warmup extends StatefulWidget {
+  const Warmup({super.key});
+  @override
+  State<Warmup> createState() => _Warmup();
+}
+
+class _Warmup extends State<Warmup> {
+  final stream = db.collection('items').where('subject', isEqualTo: 'warmup').snapshots();
+
+  Future<void> add() => run(context, () async {
+        final url = await upload(context, 'image');
+        if (url == null) return;
+        await db.collection('items').add({'subject': 'warmup', 'name': 'تسخيت', 'url': url, 'wrong': <String>[], 'kind': 'image', 't': now});
+        if (mounted) toast(context, 'تم الرفع ✅');
+      });
+
+  @override
+  Widget build(BuildContext context) => StreamBuilder(
+        stream: stream,
+        builder: (_, s) {
+          final l = s.data?.docs.toList() ?? [];
+          l.sort((a, b) => ((a['t'] ?? 0) as int).compareTo((b['t'] ?? 0) as int));
+          return Column(children: [
+            if (owner) FilledButton.icon(icon: const Icon(Icons.image), label: const Text('إضافة صورة'), onPressed: add),
+            for (final f in l)
+              Card(
+                margin: const EdgeInsets.symmetric(horizontal: 12, vertical: 4),
+                child: Column(children: [
+                  Picture(f['url'], 'تسخيت'),
+                  if (owner)
+                    IconButton(
+                      icon: const Icon(Icons.delete),
+                      onPressed: () async {
+                        if (!await sure(context) || !mounted) return;
+                        run(context, () async {
+                          await removeFile(context, f['url']);
+                          await f.reference.delete();
+                        });
+                      },
+                    ),
+                ]),
+              ),
+          ]);
+        },
+      );
+}
+
 class Quiz extends StatefulWidget {
   const Quiz(this.question, this.right, this.wrong, this.fixed, {super.key});
   final List<String>? fixed;
@@ -875,6 +964,7 @@ class _Viewer extends State<Viewer> {
     if (r.statusCode != 200 || r.bodyBytes.length < 4 || String.fromCharCodes(r.bodyBytes.take(4)) != '%PDF') {
       throw 'مو ملف PDF';
     }
+    keep(widget.url, r.bodyBytes);
     return r.bodyBytes;
   }
 
@@ -1008,8 +1098,21 @@ class _Viewer extends State<Viewer> {
         );
       });
 
+  // بالموقع: المتصفح يمنع قراءة ملفات Drive داخل الصفحة، فتفتح في Drive
+  bool get external => kIsWeb && driveId(widget.url) != null;
+
+  Widget openButton() => Center(
+        child: FilledButton.icon(
+          icon: const Icon(Icons.picture_as_pdf),
+          label: const Text('فتح الملف'),
+          onPressed: () => open(context, 'https://drive.google.com/file/d/${driveId(widget.url)}/view'),
+        ),
+      );
+
   @override
-  Widget build(BuildContext context) => Scaffold(
+  Widget build(BuildContext context) => external
+      ? Scaffold(appBar: AppBar(title: Text(widget.title)), body: openButton())
+      : Scaffold(
         appBar: AppBar(title: Text(widget.title), actions: [
           IconButton(icon: const Icon(Icons.translate), onPressed: translate),
           IconButton(icon: const Icon(Icons.volume_up), onPressed: speak),
