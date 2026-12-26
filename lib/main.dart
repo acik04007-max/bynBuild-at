@@ -37,6 +37,7 @@ Future<void> main() async {
   prefs = await SharedPreferences.getInstance();
   theme.value = prefs.getInt('theme') ?? 0;
   snow.value = prefs.getBool('snow') ?? true;
+  loadFont();
   runApp(ValueListenableBuilder(
     valueListenable: theme,
     builder: (_, b, __) => MaterialApp(
@@ -50,10 +51,31 @@ Future<void> main() async {
         scaffoldBackgroundColor: const [Color(0xFF07162E), Colors.white, Color(0xFFF3E9D7)][b],
       ),
       // خط عريض بكل الواجهات
-      builder: (c, child) => MediaQuery(data: MediaQuery.of(c).copyWith(boldText: true), child: child!),
+      builder: (c, child) {
+        final t = Theme.of(c);
+        return Theme(
+          data: t.copyWith(textTheme: t.textTheme.apply(fontFamily: 'Plex'), primaryTextTheme: t.primaryTextTheme.apply(fontFamily: 'Plex')),
+          child: MediaQuery(data: MediaQuery.of(c).copyWith(boldText: true), child: child!),
+        );
+      },
       home: const Shell(),
     ),
   ));
+}
+
+// خط IBM Plex العريض للتطبيق، ينزل مرة واحدة (الموقع يضيفه web.yml)
+Future<void> loadFont() async {
+  if (kIsWeb) return;
+  try {
+    var data = prefs.getString('font');
+    if (data == null) {
+      final r = await http.get(Uri.parse('https://raw.githubusercontent.com/google/fonts/main/ofl/ibmplexsansarabic/IBMPlexSansArabic-Bold.ttf'));
+      if (r.statusCode != 200) return;
+      data = base64Encode(r.bodyBytes);
+      await prefs.setString('font', data);
+    }
+    await (FontLoader('Plex')..addFont(Future.value(ByteData.sublistView(base64Decode(data))))).load();
+  } catch (_) {}
 }
 
 void toast(BuildContext c, String m) {
@@ -239,10 +261,9 @@ class Home extends StatefulWidget {
 }
 
 class _Home extends State<Home> {
-  int study = 0, q = 0;
+  int study = 0;
   bool on = false;
   late final Timer t;
-  final quotes = db.collection('quotes').snapshots();
   @override
   void initState() {
     super.initState();
@@ -283,47 +304,27 @@ class _Home extends State<Home> {
           ]),
         ),
       ),
-      SizedBox(
-        height: 220,
-        child: live(quotes, (l) {
-          final doc = l.isEmpty ? null : l[q % l.length];
-          return Card(
-            child: Column(mainAxisAlignment: MainAxisAlignment.center, children: [
-              Expanded(child: Center(child: SingleChildScrollView(child: Text(doc?['name'] ?? 'ماكو اقتباسات بعد', textAlign: TextAlign.center)))),
-              Wrap(children: [
-                TextButton(onPressed: () => setState(() => q++), child: const Text('اقتباس ثاني')),
-                if (owner)
-                  IconButton(
-                    icon: const Icon(Icons.add),
-                    onPressed: () async {
-                      final r = await ask(context, 'اقتباس جديد', ['النص']);
-                      if (r != null && context.mounted) run(context, () => db.collection('quotes').add({'name': r[0], 't': now}));
-                    },
-                  ),
-                if (owner && doc != null) IconButton(icon: const Icon(Icons.delete), onPressed: () => run(context, doc.reference.delete)),
-              ]),
-            ]),
-          );
-        }),
-      ),
-      const Banner2(),
+      const Banner2('quotes', 'الصورة', ratio: 3),
+      const Banner2('banner', 'الجدول'),
     ]);
   }
 }
 
 class Banner2 extends StatefulWidget {
-  const Banner2({super.key});
+  const Banner2(this.collection, this.name, {this.ratio, super.key});
+  final String collection, name;
+  final double? ratio;
   @override
   State<Banner2> createState() => _Banner2();
 }
 
 class _Banner2 extends State<Banner2> {
-  final stream = db.collection('banner').snapshots();
+  late final stream = db.collection(widget.collection).snapshots();
 
   Future<void> change(List<QueryDocumentSnapshot<Map<String, dynamic>>> old) => run(context, () async {
         final url = await upload(context, 'image');
         if (url == null) return;
-        await db.collection('banner').add({'url': url, 't': now});
+        await db.collection(widget.collection).add({'url': url, 't': now});
         for (final x in old) {
           if (mounted) await removeFile(context, x['url']);
           await x.reference.delete();
@@ -344,13 +345,14 @@ class _Banner2 extends State<Banner2> {
   Widget build(BuildContext context) => StreamBuilder(
         stream: stream,
         builder: (_, s) {
-          final l = s.data?.docs.toList() ?? [];
+          // الاقتباسات القديمة ليس فيها رابط فلا تظهر
+          final l = s.data?.docs.where((x) => x.data()['url'] != null).toList() ?? [];
           l.sort((a, b) => ((a['t'] ?? 0) as int).compareTo((b['t'] ?? 0) as int));
           return Column(children: [
             if (l.isNotEmpty)
               ClipRRect(
                 borderRadius: BorderRadius.circular(16),
-                child: Picture(l.last['url'], 'الجدول'),
+                child: Picture(l.last['url'], widget.name, ratio: widget.ratio),
               ),
             if (owner)
               Wrap(spacing: 8, children: [
@@ -849,8 +851,9 @@ class Files extends StatelessWidget {
 
 // صورة تنفتح بملء الشاشة ويمكن تنزيلها
 class Picture extends StatelessWidget {
-  const Picture(this.url, this.name, {super.key});
+  const Picture(this.url, this.name, {this.ratio, super.key});
   final String url, name;
+  final double? ratio;
   @override
   Widget build(BuildContext context) => GestureDetector(
         onTap: () => Navigator.push(
@@ -864,8 +867,11 @@ class Picture extends StatelessWidget {
             ),
           ),
         ),
-        child: Image.network(url, errorBuilder: (_, __, ___) => const Text('تعذر تحميل الصورة')),
+        child: ratio == null ? small() : AspectRatio(aspectRatio: ratio!, child: small()),
       );
+
+  Widget small() => Image.network(url,
+      width: double.infinity, fit: ratio == null ? BoxFit.contain : BoxFit.cover, errorBuilder: (_, __, ___) => const Text('تعذر تحميل الصورة'));
 }
 
 class Warmup extends StatefulWidget {
