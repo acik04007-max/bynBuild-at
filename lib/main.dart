@@ -1159,7 +1159,15 @@ class _Viewer extends State<Viewer> {
           builder: (_, s) {
             if (s.hasError) return const Center(child: Text('تعذر فتح الملف. تأكد من الإنترنت وأن الرابط متاح للجميع'));
             if (!s.hasData) return const Center(child: CircularProgressIndicator());
-            return SfPdfViewer.memory(s.data!, controller: pdf, pageLayoutMode: PdfPageLayoutMode.single);
+            // الصفحة بعرض الشاشة، وعلى الشاشات الكبيرة بحد أقصى مريح
+            return Align(
+              alignment: Alignment.topCenter,
+              child: SizedBox(
+                width: min(MediaQuery.sizeOf(context).width, 1000.0),
+                height: double.infinity,
+                child: SfPdfViewer.memory(s.data!, controller: pdf, pageLayoutMode: PdfPageLayoutMode.continuous, pageSpacing: 4),
+              ),
+            );
           },
         ),
         bottomNavigationBar: SafeArea(
