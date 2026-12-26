@@ -304,8 +304,8 @@ class _Home extends State<Home> {
           ]),
         ),
       ),
-      const Banner2('quotes', 'الصورة', ratio: 3),
-      const Banner2('banner', 'الجدول'),
+      Banner2('quotes', 'الصورة', ratio: 3, key: ValueKey('wide$owner')),
+      Banner2('banner', 'الجدول', key: ValueKey('table$owner')),
     ]);
   }
 }
