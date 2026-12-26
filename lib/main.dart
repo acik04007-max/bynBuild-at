@@ -139,6 +139,7 @@ class Shell extends StatefulWidget {
 
 class _Shell extends State<Shell> {
   int i = 0;
+  final pages = GlobalKey(); // يبقي الصفحة كما هي عند تدوير الجهاز
 
   Future<void> account() async {
     await run(context, () async {
@@ -153,10 +154,26 @@ class _Shell extends State<Shell> {
     if (mounted) setState(() {});
   }
 
+  Widget content() => Stack(key: pages, children: [
+        IndexedStack(index: i, children: [
+          const Home(),
+          for (final s in sections) Section(s, key: ValueKey('$s$owner')),
+          if (i == sections.length + 1) const Downloads() else const SizedBox(),
+        ]),
+        Positioned.fill(
+          child: IgnorePointer(
+            child: ValueListenableBuilder(valueListenable: snow, builder: (_, on, __) => on ? const Snow() : const SizedBox()),
+          ),
+        ),
+      ]);
+
   @override
   Widget build(BuildContext context) {
     const icons = [Icons.home, Icons.book, Icons.school, Icons.help, Icons.quiz, Icons.local_fire_department, Icons.flag, Icons.download_for_offline];
     final names = ['الرئيسية', ...sections, 'التحميلات'];
+    // الحاسبة والآيباد بالعرض: قائمة جانبية. الهاتف: قائمة أسفل
+    final size = MediaQuery.sizeOf(context);
+    final wide = size.width >= 900 && size.height >= 600;
     return Scaffold(
       appBar: AppBar(
         backgroundColor: Colors.transparent,
@@ -183,19 +200,21 @@ class _Shell extends State<Shell> {
           if (owner) IconButton(icon: const Icon(Icons.logout), onPressed: account),
         ],
       ),
-      body: Stack(children: [
-        IndexedStack(index: i, children: [
-          const Home(),
-          for (final s in sections) Section(s, key: ValueKey('$s$owner')),
-          if (i == sections.length + 1) const Downloads() else const SizedBox(),
-        ]),
-        Positioned.fill(
-          child: IgnorePointer(
-            child: ValueListenableBuilder(valueListenable: snow, builder: (_, on, __) => on ? const Snow() : const SizedBox()),
-          ),
-        ),
-      ]),
-      bottomNavigationBar: BottomNavigationBar(
+      body: wide
+          ? Row(children: [
+              NavigationRail(
+                selectedIndex: i,
+                labelType: NavigationRailLabelType.all,
+                onDestinationSelected: (v) => setState(() => i = v),
+                destinations: [
+                  for (var n = 0; n < names.length; n++) NavigationRailDestination(icon: Icon(icons[n]), label: Text(names[n])),
+                ],
+              ),
+              const VerticalDivider(width: 1),
+              Expanded(child: Align(alignment: Alignment.topCenter, child: SizedBox(width: 900, height: double.infinity, child: content()))),
+            ])
+          : content(),
+      bottomNavigationBar: wide ? null : BottomNavigationBar(
         type: BottomNavigationBarType.fixed,
         currentIndex: i,
         selectedFontSize: 10,
